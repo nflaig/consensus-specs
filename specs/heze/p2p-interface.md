@@ -9,6 +9,11 @@
   - [Modified `compute_fork_version`](#modified-compute_fork_version)
   - [Modified `verify_block_body_operation_limits`](#modified-verify_block_body_operation_limits)
   - [Modified `verify_execution_requests_limits`](#modified-verify_execution_requests_limits)
+- [The gossip domain: gossipsub](#the-gossip-domain-gossipsub)
+  - [Topics and messages](#topics-and-messages)
+    - [Global topics](#global-topics)
+      - [Modified `beacon_block`](#modified-beacon_block)
+      - [Modified `execution_payload`](#modified-execution_payload)
 - [The Req/Resp domain](#the-reqresp-domain)
   - [Messages](#messages)
     - [BeaconBlocksByRange v2](#beaconblocksbyrange-v2)
@@ -128,6 +133,43 @@ def verify_execution_requests_limits(execution_requests: ExecutionRequests) -> N
     if len(builder_pq_registrations) > MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD:
         raise GossipReject("too many builder PQ registration requests")
 ```
+
+## The gossip domain: gossipsub
+
+Some gossip meshes are upgraded in Heze to support upgraded types.
+
+### Topics and messages
+
+Topics follow the same specification as in prior upgrades.
+
+The `beacon_block` and `execution_payload` topics are updated to support the
+modified types:
+
+| Name                | Message Type                     |
+| ------------------- | -------------------------------- |
+| `beacon_block`      | `SignedBeaconBlock`              |
+| `execution_payload` | `SignedExecutionPayloadEnvelope` |
+
+#### Global topics
+
+##### Modified `beacon_block`
+
+The existing `validate_beacon_block_gossip` call to
+`verify_block_body_operation_limits(block.body)` no longer checks that
+`body.deposits` is empty (EIP-8015), and the call to
+`verify_execution_requests_limits(block.body.parent_execution_requests)` now
+also enforces the per-payload validator and builder PQ registration request
+limits (EIP-8483).
+
+##### Modified `execution_payload`
+
+Heze changes the SSZ type of `SignedExecutionPayloadEnvelope` through the
+`execution_requests` field. The existing
+`validate_execution_payload_envelope_gossip` call to
+`verify_execution_requests_limits(envelope.execution_requests)` now also
+enforces the per-payload validator and builder PQ registration request limits,
+and `compute_execution_block_hash` hashes the extended
+`get_execution_requests_list(envelope.execution_requests)`.
 
 ## The Req/Resp domain
 
