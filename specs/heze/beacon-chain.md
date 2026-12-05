@@ -288,28 +288,32 @@ class ExecutionRequests(ProgressiveContainer):
 
 #### New `remove_validator_pq_registration`
 
+*Note*: Removing an entry swaps the last entry into its slot instead of shifting
+subsequent entries left, so only two leaves of the progressive list change in
+the state Merkle tree.
+
 ```python
 def remove_validator_pq_registration(state: BeaconState, validator_index: ValidatorIndex) -> None:
-    state.validator_pq_registrations = ValidatorPQRegistrations(
-        data=[
-            registration
-            for registration in state.validator_pq_registrations
-            if registration.validator_index != validator_index
-        ]
-    )
+    registrations = state.validator_pq_registrations
+    for index, registration in enumerate(registrations):
+        if registration.validator_index == validator_index:
+            last = registrations.pop()
+            if index < len(registrations):
+                registrations[index] = last
+            return
 ```
 
 #### New `remove_builder_pq_registration`
 
 ```python
 def remove_builder_pq_registration(state: BeaconState, builder_pubkey: BLSPubkey) -> None:
-    state.builder_pq_registrations = BuilderPQRegistrations(
-        data=[
-            registration
-            for registration in state.builder_pq_registrations
-            if registration.builder_pubkey != builder_pubkey
-        ]
-    )
+    registrations = state.builder_pq_registrations
+    for index, registration in enumerate(registrations):
+        if registration.builder_pubkey == builder_pubkey:
+            last = registrations.pop()
+            if index < len(registrations):
+                registrations[index] = last
+            return
 ```
 
 #### Modified `initiate_validator_exit`
