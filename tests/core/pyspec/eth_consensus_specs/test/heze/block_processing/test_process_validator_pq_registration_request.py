@@ -74,6 +74,25 @@ def test_process_validator_pq_registration_request__overwrites_registration(spec
 
 @with_heze_and_later
 @spec_state_test
+def test_process_validator_pq_registration_request__overwrites_second_part_with_same_first_part(
+    spec, state
+):
+    set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
+    spec.process_validator_pq_registration_request(
+        state,
+        prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 32 + b"\x33" * 32),
+    )
+    request = prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 32 + b"\x44" * 32)
+
+    yield from run_validator_pq_registration_request_processing(spec, state, request)
+
+    assert len(state.validator_pq_registrations) == 1
+    assert state.validator_pq_registrations[0].validator_index == 0
+    assert state.validator_pq_registrations[0].pq_data == b"\x22" * 32 + b"\x44" * 32
+
+
+@with_heze_and_later
+@spec_state_test
 def test_process_validator_pq_registration_request__registrations_for_two_validators(spec, state):
     set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
     set_compounding_withdrawal_address(spec, state, 1, b"\x11" * 20)
