@@ -258,6 +258,20 @@ def validate_execution_payload_bid_gossip(
     if not can_builder_cover_bid(state, bid.builder_index, bid.value):
         raise GossipIgnore("builder cannot cover bid value")
 
+    # [IGNORE] The builder can also cover the payment of a full parent from
+    # before the previous epoch, which applying the parent adds to the builder's
+    # pending withdrawals
+    parent_bid = state.latest_execution_payload_bid
+    parent_epoch = compute_epoch_at_slot(state.latest_block_header.slot)
+    if (
+        bid.parent_block_hash == parent_bid.block_hash
+        and bid.builder_index == parent_bid.builder_index
+        and parent_epoch < get_previous_epoch(state)
+    ):
+        amount = bid.value + parent_bid.value
+        if not can_builder_cover_bid(state, bid.builder_index, amount):
+            raise GossipIgnore("builder cannot cover bid value")
+
     # [IGNORE] The parent's payload does not try to exit the builder
     if bid.parent_block_hash == state.latest_execution_payload_bid.block_hash:
         envelope = store.payloads[bid.parent_block_root]
