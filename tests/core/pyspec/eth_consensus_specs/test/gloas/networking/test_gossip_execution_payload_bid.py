@@ -1622,9 +1622,12 @@ def _run_bid_after_old_full_parent(spec, state, covers_parent_payment, max_value
     if covers_parent_payment:
         assert result == "valid"
         assert reason is None
-    else:
+    elif max_value:
         assert result == "ignore"
         assert reason == "builder cannot cover bid value"
+    else:
+        assert result == "ignore"
+        assert reason == "builder cannot cover bid value and parent payment"
     message = {
         "current_time_ms": int(current_time_ms),
         "message": get_filename(signed_bid),
