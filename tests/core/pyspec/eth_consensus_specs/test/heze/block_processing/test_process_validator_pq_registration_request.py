@@ -282,6 +282,31 @@ def test_process_validator_pq_registration_request__second_part_already_register
 
 @with_heze_and_later
 @spec_state_test
+def test_process_validator_pq_registration_request__first_part_differs_in_last_four_bytes(
+    spec, state
+):
+    set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
+    set_compounding_withdrawal_address(spec, state, 1, b"\x44" * 20)
+    spec.process_validator_pq_registration_request(
+        state, prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 72)
+    )
+    # First part differs only in its last four bytes
+    pq_data = b"\x22" * 32 + b"\x33" * 4 + b"\x22" * 36
+    request = prepare_validator_pq_registration_request(spec, state, 1, pq_data)
+
+    yield from run_validator_pq_registration_request_processing(spec, state, request)
+
+    assert [
+        (registration.validator_index, registration.pq_data)
+        for registration in state.validator_pq_registrations
+    ] == [
+        (0, b"\x22" * 72),
+        (1, pq_data),
+    ]
+
+
+@with_heze_and_later
+@spec_state_test
 def test_process_validator_pq_registration_request__builder_pubkey(spec, state):
     builder = state.builders[0]
     assert builder.pubkey not in [validator.pubkey for validator in state.validators]
