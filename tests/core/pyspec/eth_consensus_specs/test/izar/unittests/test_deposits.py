@@ -1,3 +1,5 @@
+from hashlib import shake_256
+
 from eth_consensus_specs.test.context import (
     spec_test,
     with_phases,
@@ -154,13 +156,49 @@ def test_pending_deposit_with_bls_key_creates_exited_validator(spec, phases, sta
 
     epoch = post_spec.get_current_epoch(state)
     validator = state.validators[new_index]
-    assert validator.pubkey == post_spec.compute_validator_deposit_pubkey(new_pubkey, credentials)
-    assert validator.vrf_root == post_spec.compute_legacy_vrf_root(new_pubkey)
+    assert validator.pubkey == shake_256(new_pubkey + credentials + b"\x02").digest(40)
+    assert validator.vrf_root == shake_256(new_pubkey + b"\x01").digest(40)
     assert validator.exit_epoch == epoch
     assert validator.withdrawable_epoch == (
         epoch + post_spec.config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY
     )
     assert state.balances[new_index] == post_spec.MIN_ACTIVATION_BALANCE
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@with_state
+def test_pending_deposits_with_bls_key_are_bound_to_credentials(spec, phases, state):
+    """
+    Two pending deposits that name the same BLS public key with different
+    withdrawal credentials create two validators, so the first cannot take
+    what the second deposits.
+    """
+    post_spec = phases[IZAR]
+    new_pubkey = pubkeys[len(state.validators)]
+    first_credentials = get_credentials(spec, b"\x11" * 20)
+    second_credentials = get_credentials(spec, b"\x22" * 20)
+    for credentials in (first_credentials, second_credentials):
+        state.pending_deposits.append(
+            spec.PendingDeposit(
+                pubkey=new_pubkey,
+                withdrawal_credentials=credentials,
+                amount=spec.MIN_ACTIVATION_BALANCE,
+                signature=spec.BLSSignature(),
+                slot=state.slot,
+            )
+        )
+    state = upgrade_registered_state(spec, post_spec, state)
+    new_index = len(state.validators)
+
+    for deposit in list(state.pending_deposits):
+        post_spec.apply_pending_deposit(state, deposit)
+
+    assert len(state.validators) == new_index + 2
+    assert state.validators[new_index].withdrawal_credentials == first_credentials
+    assert state.validators[new_index + 1].withdrawal_credentials == second_credentials
+    assert state.balances[new_index] == post_spec.MIN_ACTIVATION_BALANCE
+    assert state.balances[new_index + 1] == post_spec.MIN_ACTIVATION_BALANCE
 
 
 @with_phases(phases=[HEZE], other_phases=[IZAR])
