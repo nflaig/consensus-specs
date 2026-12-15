@@ -15,6 +15,7 @@
   - [Execution-layer triggered requests](#execution-layer-triggered-requests)
   - [Sweep threshold encoding](#sweep-threshold-encoding)
 - [Presets](#presets)
+  - [Gwei values](#gwei-values)
   - [Execution](#execution)
 - [Containers](#containers)
   - [New containers](#new-containers)
@@ -33,6 +34,7 @@
   - [Predicates](#predicates)
     - [Modified `is_partially_withdrawable_validator`](#modified-is_partially_withdrawable_validator)
   - [Misc](#misc)
+    - [Modified `compute_balance_weighted_selection`](#modified-compute_balance_weighted_selection)
     - [New `get_sweep_threshold`](#new-get_sweep_threshold)
     - [New `set_sweep_threshold`](#new-set_sweep_threshold)
   - [Beacon state mutators](#beacon-state-mutators)
@@ -160,6 +162,18 @@ class SweepThresholdRequests(ProgressiveList[SetSweepThresholdRequest]):
 | `SWEEP_THRESHOLD_CREDENTIAL_LENGTH` | `Uint64(2)` |
 
 ## Presets
+
+### Gwei values
+
+| Name                         | Value                                       |
+| ---------------------------- | ------------------------------------------- |
+| `MAX_EFFECTIVE_BALANCE_HEZE` | `Gwei(2**13 * 10**9)` (= 8,192,000,000,000) |
+
+*Note*: A validator's effective balance is capped at its sweep threshold, see
+[`get_sweep_threshold`](#new-get_sweep_threshold). `MAX_EFFECTIVE_BALANCE_HEZE`
+is the highest threshold a validator can set. The default threshold stays at
+`MAX_EFFECTIVE_BALANCE_ELECTRA`, so a validator only reaches a higher effective
+balance after raising its threshold.
 
 ### Execution
 
@@ -379,6 +393,50 @@ def is_partially_withdrawable_validator(validator: Validator, balance: Gwei) -> 
 
 ### Misc
 
+#### Modified `compute_balance_weighted_selection`
+
+*Note*: The function `compute_balance_weighted_selection` is modified to use
+`MAX_EFFECTIVE_BALANCE_HEZE`. Proposers, sync committee members and members of
+the payload timeliness committee are sampled in proportion to effective balances
+up to that value.
+
+```python
+def compute_balance_weighted_selection(
+    state: BeaconState,
+    indices: Sequence[ValidatorIndex],
+    seed: Bytes32,
+    size: Uint64,
+    shuffle_indices: bool,
+) -> Sequence[ValidatorIndex]:
+    """
+    Return ``size`` indices sampled by effective balance, using ``indices``
+    as candidates. If ``shuffle_indices`` is ``True``, candidate indices
+    are themselves sampled from ``indices`` by shuffling it, otherwise
+    ``indices`` is traversed in order. The returned list can contain duplicates.
+    """
+    MAX_RANDOM_VALUE = 2**16 - 1
+    total = Uint64(len(indices))
+    assert total > 0
+    effective_balances = [state.validators[index].effective_balance for index in indices]
+    selected: list[ValidatorIndex] = []
+    i = Uint64(0)
+    while len(selected) < size:
+        offset = i % 16 * 2
+        if offset == 0:
+            random_bytes = sha256(seed + uint_to_bytes(i // 16))
+        next_index = i % total
+        if shuffle_indices:
+            next_index = compute_shuffled_index(next_index, total, seed)
+        weight = effective_balances[next_index] * MAX_RANDOM_VALUE
+        random_value = bytes_to_uint64(random_bytes[offset : offset + 2])
+        # [Modified in Heze]
+        threshold = MAX_EFFECTIVE_BALANCE_HEZE * random_value
+        if weight >= threshold:
+            selected.append(indices[next_index])
+        i += 1
+    return selected
+```
+
 #### New `get_sweep_threshold`
 
 A validator's sweep threshold is stored in its compounding withdrawal
@@ -394,11 +452,13 @@ integer:
 | `3..11`  | Reserved                                         |
 | `12..31` | Execution address                                |
 
-*Note*: The default threshold, `MAX_EFFECTIVE_BALANCE_ELECTRA`, is stored
-explicitly. A value that is out of range, including `0`, is read as the default
-but is never stored, because deposits, the switch to compounding credentials and
-the upgrade to Heze all write a valid threshold. For credentials with any other
-prefix, the threshold is `get_max_effective_balance(validator)`.
+*Note*: A threshold ranges from `MIN_ACTIVATION_BALANCE` to
+`MAX_EFFECTIVE_BALANCE_HEZE`. The default threshold,
+`MAX_EFFECTIVE_BALANCE_ELECTRA`, is stored explicitly. A value that is out of
+range, including `0`, is read as the default but is never stored, because
+deposits, the switch to compounding credentials and the upgrade to Heze all
+write a valid threshold. For credentials with any other prefix, the threshold is
+`get_max_effective_balance(validator)`.
 
 ```python
 def get_sweep_threshold(validator: Validator) -> Gwei:
@@ -415,7 +475,7 @@ def get_sweep_threshold(validator: Validator) -> Gwei:
 
     if threshold < MIN_ACTIVATION_BALANCE:
         return MAX_EFFECTIVE_BALANCE_ELECTRA
-    if threshold > MAX_EFFECTIVE_BALANCE_ELECTRA:
+    if threshold > MAX_EFFECTIVE_BALANCE_HEZE:
         return MAX_EFFECTIVE_BALANCE_ELECTRA
 
     return threshold
@@ -1012,7 +1072,7 @@ def process_set_sweep_threshold_request(
         return
     if request.threshold < MIN_ACTIVATION_BALANCE:
         return
-    if request.threshold > MAX_EFFECTIVE_BALANCE_ELECTRA:
+    if request.threshold > MAX_EFFECTIVE_BALANCE_HEZE:
         return
 
     set_sweep_threshold(validator, request.threshold)

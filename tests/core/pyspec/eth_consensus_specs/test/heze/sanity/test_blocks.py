@@ -266,3 +266,48 @@ def test_parent_payload_sweep_threshold_request_then_effective_balance_update(sp
     # The previous threshold of 64 would have capped the effective balance at 64
     assert spec.get_sweep_threshold(state.validators[validator_index]) == 66 * increment
     assert state.validators[validator_index].effective_balance == 65 * increment
+
+
+@with_heze_and_later
+@spec_state_test
+def test_parent_payload_sweep_threshold_request_above_default(spec, state):
+    """
+    Test that a validator which raises its threshold above the default is no
+    longer swept at the default and that its effective balance rises above
+    ``MAX_EFFECTIVE_BALANCE_ELECTRA`` at the next epoch transition.
+    """
+    validator_index = 0
+    increment = spec.EFFECTIVE_BALANCE_INCREMENT
+    default = spec.MAX_EFFECTIVE_BALANCE_ELECTRA
+    _prepare_sweep_threshold_validator(
+        spec, state, validator_index, default, default, default + 1000 * increment + increment // 2
+    )
+    assert spec.is_partially_withdrawable_validator(
+        state.validators[validator_index], state.balances[validator_index]
+    )
+    state.next_withdrawal_validator_index = validator_index
+    requests = _prepare_parent_sweep_threshold_request(
+        spec, state, validator_index, spec.MAX_EFFECTIVE_BALANCE_HEZE
+    )
+
+    block_1 = build_empty_block_for_next_slot(spec, state)
+    block_1.body.parent_execution_requests = requests
+
+    yield "pre", state
+    signed_block_1 = state_transition_and_sign_block(spec, state, block_1)
+    assert all(
+        withdrawal.validator_index != validator_index
+        for withdrawal in state.payload_expected_withdrawals
+    )
+
+    next_epoch_slot = spec.compute_start_slot_at_epoch(spec.get_current_epoch(state) + 1)
+    block_2 = build_empty_block(spec, state, slot=next_epoch_slot)
+    signed_block_2 = state_transition_and_sign_block(spec, state, block_2)
+
+    yield "blocks", [signed_block_1, signed_block_2]
+    yield "post", state
+
+    validator = state.validators[validator_index]
+    assert spec.get_sweep_threshold(validator) == spec.MAX_EFFECTIVE_BALANCE_HEZE
+    assert validator.effective_balance == default + 1000 * increment
+    assert state.balances[validator_index] > default + 1000 * increment

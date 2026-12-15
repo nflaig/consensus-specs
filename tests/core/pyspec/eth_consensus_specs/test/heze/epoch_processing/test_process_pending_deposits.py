@@ -206,5 +206,24 @@ def test_new_compounding_validator_sweep_threshold_below_min_set_to_default(spec
 @with_heze_and_later
 @spec_state_test
 def test_new_compounding_validator_sweep_threshold_above_max_set_to_default(spec, state):
-    increments = spec.MAX_EFFECTIVE_BALANCE_ELECTRA // spec.EFFECTIVE_BALANCE_INCREMENT + 1
+    increments = spec.MAX_EFFECTIVE_BALANCE_HEZE // spec.EFFECTIVE_BALANCE_INCREMENT + 1
     yield from _run_new_compounding_validator_out_of_range_sweep_threshold(spec, state, increments)
+
+
+@with_heze_and_later
+@spec_state_test
+def test_new_compounding_validator_sweep_threshold_above_default(spec, state):
+    validator_index = len(state.validators)
+    withdrawal_credentials = _compounding_credentials(
+        spec, spec.MAX_EFFECTIVE_BALANCE_HEZE // spec.EFFECTIVE_BALANCE_INCREMENT
+    )
+    amount = spec.MAX_EFFECTIVE_BALANCE_ELECTRA + 4 * spec.EFFECTIVE_BALANCE_INCREMENT
+    deposit = prepare_pending_deposit(
+        spec, validator_index, amount, withdrawal_credentials=withdrawal_credentials, signed=True
+    )
+
+    yield from run_pending_deposit_applying(spec, state, deposit, validator_index)
+
+    validator = state.validators[validator_index]
+    assert validator.withdrawal_credentials == withdrawal_credentials
+    assert validator.effective_balance == amount

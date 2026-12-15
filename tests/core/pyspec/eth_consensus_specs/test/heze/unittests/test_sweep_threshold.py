@@ -42,7 +42,7 @@ def _prepare_compounding(spec, state, index=0, balance_eth=32):
 @spec_test
 @single_phase
 def test_get_sweep_threshold__custom(spec):
-    for amount in (32, 128, 1000, 2047, 2048):
+    for amount in (32, 128, 1000, 2047, 2048, 2049, 8191, 8192):
         assert spec.get_sweep_threshold(_compounding_validator(spec, amount)) == _eth(spec, amount)
 
 
@@ -50,7 +50,7 @@ def test_get_sweep_threshold__custom(spec):
 @spec_test
 @single_phase
 def test_get_sweep_threshold__out_of_range_is_default(spec):
-    for increments in (0, 1, 31, 2049, 0xFFFF):
+    for increments in (0, 1, 31, 8193, 0xFFFF):
         validator = _compounding_validator(spec, increments)
         assert spec.get_sweep_threshold(validator) == spec.MAX_EFFECTIVE_BALANCE_ELECTRA
 
@@ -109,7 +109,7 @@ def test_get_validator_from_deposit__caps_effective_balance(spec):
 @spec_test
 @single_phase
 def test_get_validator_from_deposit__normalizes_threshold(spec):
-    for increments in (0, 5, 2048, 3000):
+    for increments in (0, 5, 2048, 9000):
         credentials = _credentials(spec, spec.COMPOUNDING_WITHDRAWAL_PREFIX, increments)
         validator = spec.get_validator_from_deposit(
             spec.BLSPubkey(b"\x22" * 48), credentials, spec.MAX_EFFECTIVE_BALANCE_ELECTRA

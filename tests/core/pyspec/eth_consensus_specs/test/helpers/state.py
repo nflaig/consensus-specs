@@ -8,7 +8,7 @@ from eth_consensus_specs.test.helpers.block import (
     sign_block,
     transition_unsigned_block,
 )
-from eth_consensus_specs.test.helpers.forks import is_post_altair
+from eth_consensus_specs.test.helpers.forks import is_post_altair, is_post_heze
 from eth_consensus_specs.test.helpers.keys import privkeys
 from eth_consensus_specs.test.helpers.voluntary_exits import get_unslashed_exited_validators
 from eth_consensus_specs.utils import bls
@@ -277,6 +277,9 @@ def electra_compute_proposer_index_and_threshold(
     """
     assert len(indices) > 0
     MAX_RANDOM_VALUE = 2**16 - 1  # [Modified in Electra]
+    max_effective_balance = spec.MAX_EFFECTIVE_BALANCE_ELECTRA
+    if is_post_heze(spec):
+        max_effective_balance = spec.MAX_EFFECTIVE_BALANCE_HEZE
     i = Uint64(0)
     total = Uint64(len(indices))
     while True:
@@ -287,11 +290,6 @@ def electra_compute_proposer_index_and_threshold(
         random_value = spec.bytes_to_uint64(random_bytes[offset : offset + 2])
         effective_balance = state.validators[candidate_index].effective_balance
         # [Modified in Electra:EIP7251]
-        if (
-            effective_balance * MAX_RANDOM_VALUE
-            >= spec.MAX_EFFECTIVE_BALANCE_ELECTRA * random_value
-        ):
-            return candidate_index, (
-                spec.MAX_EFFECTIVE_BALANCE_ELECTRA * random_value
-            ) // MAX_RANDOM_VALUE
+        if effective_balance * MAX_RANDOM_VALUE >= max_effective_balance * random_value:
+            return candidate_index, (max_effective_balance * random_value) // MAX_RANDOM_VALUE
         i += 1

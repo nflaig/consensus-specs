@@ -49,6 +49,10 @@ the default, `MAX_EFFECTIVE_BALANCE_ELECTRA`, regardless of what its credentials
 carried before. This changes the withdrawal credentials of every compounding
 validator.
 
+*Note*: `proposer_lookahead`, `ptc_window` and the sync committees are copied
+unchanged. They were sampled with `MAX_EFFECTIVE_BALANCE_ELECTRA` and are not
+sampled again.
+
 ```python
 def upgrade_to_heze(pre: gloas.BeaconState) -> BeaconState:
     epoch = gloas.get_current_epoch(pre)

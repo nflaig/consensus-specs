@@ -104,3 +104,41 @@ def test_no_partial_withdrawal_balance_equal_to_custom_sweep_threshold(spec, sta
     yield from run_gloas_withdrawals_processing(spec, state)
     assert_process_withdrawals(spec, state, pre_state, withdrawal_count=0)
     assert state.balances[0] == _eth(spec, 64)
+
+
+@with_heze_and_later
+@spec_state_test
+def test_partial_withdrawal_above_max_effective_balance(spec, state):
+    _prepare_sweep_threshold(
+        spec,
+        state,
+        spec.MAX_EFFECTIVE_BALANCE_HEZE,
+        spec.MAX_EFFECTIVE_BALANCE_HEZE,
+        spec.MAX_EFFECTIVE_BALANCE_HEZE + _eth(spec, 3),
+    )
+
+    pre_state = state.copy()
+    yield from run_gloas_withdrawals_processing(spec, state)
+    assert_process_withdrawals(
+        spec,
+        state,
+        pre_state,
+        withdrawal_count=1,
+        balances={0: spec.MAX_EFFECTIVE_BALANCE_HEZE},
+        withdrawal_index_delta=1,
+    )
+    assert state.payload_expected_withdrawals[0].amount == _eth(spec, 3)
+
+
+@with_heze_and_later
+@spec_state_test
+def test_no_partial_withdrawal_above_default_sweep_threshold(spec, state):
+    _prepare_sweep_threshold(
+        spec, state, spec.MAX_EFFECTIVE_BALANCE_HEZE, _eth(spec, 4096), _eth(spec, 4097)
+    )
+    assert not spec.is_partially_withdrawable_validator(state.validators[0], state.balances[0])
+
+    pre_state = state.copy()
+    yield from run_gloas_withdrawals_processing(spec, state)
+    assert_process_withdrawals(spec, state, pre_state, withdrawal_count=0)
+    assert state.balances[0] == _eth(spec, 4097)

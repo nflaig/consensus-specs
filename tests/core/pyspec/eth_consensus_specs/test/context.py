@@ -32,7 +32,7 @@ from .helpers.constants import (
     PHASE0,
     POST_FORK_OF,
 )
-from .helpers.forks import is_post_electra, is_post_fork, is_post_gloas
+from .helpers.forks import is_post_electra, is_post_fork, is_post_gloas, is_post_heze
 from .helpers.genesis import create_genesis_state
 from .helpers.specs import (
     spec_targets,
@@ -140,6 +140,15 @@ def default_balances(spec: Spec, num_validators=None):
     return [spec.MAX_EFFECTIVE_BALANCE] * num_validators
 
 
+def get_max_compounding_effective_balance(spec: Spec):
+    """
+    Return the highest effective balance of a validator with compounding credentials.
+    """
+    if is_post_heze(spec):
+        return spec.MAX_EFFECTIVE_BALANCE_HEZE
+    return spec.MAX_EFFECTIVE_BALANCE_ELECTRA
+
+
 def default_balances_electra(spec: Spec):
     """
     Helper method to create a series of default balances for Electra.
@@ -149,7 +158,7 @@ def default_balances_electra(spec: Spec):
         return default_balances(spec)
 
     num_validators = spec.Uint64(spec.SLOTS_PER_EPOCH * 8)
-    return [spec.MAX_EFFECTIVE_BALANCE_ELECTRA] * num_validators
+    return [get_max_compounding_effective_balance(spec)] * num_validators
 
 
 def get_max_activation_churn_limit(spec: Spec):
@@ -277,9 +286,8 @@ def misc_balances_electra(spec: Spec):
         return misc_balances(spec)
 
     num_validators = spec.Uint64(spec.SLOTS_PER_EPOCH * 8)
-    balances = [
-        spec.MAX_EFFECTIVE_BALANCE_ELECTRA * 2 * i // num_validators for i in range(num_validators)
-    ]
+    max_effective_balance = get_max_compounding_effective_balance(spec)
+    balances = [max_effective_balance * 2 * i // num_validators for i in range(num_validators)]
     rng = Random(1234)
     rng.shuffle(balances)
     return balances

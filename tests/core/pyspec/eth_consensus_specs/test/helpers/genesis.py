@@ -43,6 +43,7 @@ def build_mock_validator(spec, i: int, balance: int):
     active_pubkey = pubkeys[i]
     withdrawal_pubkey = pubkeys[((32 * 256) - 1 - i) % len(pubkeys)]
     if is_post_electra(spec):
+        max_effective_balance = spec.MAX_EFFECTIVE_BALANCE_ELECTRA
         if balance > spec.MIN_ACTIVATION_BALANCE:
             # use compounding withdrawal credentials if the balance is higher than MIN_ACTIVATION_BALANCE
             withdrawal_credentials = (
@@ -50,10 +51,15 @@ def build_mock_validator(spec, i: int, balance: int):
                 + b"\x00" * 11
                 + spec.sha256(withdrawal_pubkey)[12:]
             )
+            if is_post_heze(spec) and balance > spec.MAX_EFFECTIVE_BALANCE_ELECTRA:
+                # raise the sweep threshold if the balance is higher than the default threshold
+                max_effective_balance = spec.MAX_EFFECTIVE_BALANCE_HEZE
+                validator = spec.Validator(withdrawal_credentials=withdrawal_credentials)
+                spec.set_sweep_threshold(validator, max_effective_balance)
+                withdrawal_credentials = validator.withdrawal_credentials
         else:
             # insecurely use pubkey as withdrawal key as well
             withdrawal_credentials = spec.BLS_WITHDRAWAL_PREFIX + spec.sha256(withdrawal_pubkey)[1:]
-        max_effective_balance = spec.MAX_EFFECTIVE_BALANCE_ELECTRA
     else:
         # insecurely use pubkey as withdrawal key as well
         withdrawal_credentials = spec.BLS_WITHDRAWAL_PREFIX + spec.sha256(withdrawal_pubkey)[1:]

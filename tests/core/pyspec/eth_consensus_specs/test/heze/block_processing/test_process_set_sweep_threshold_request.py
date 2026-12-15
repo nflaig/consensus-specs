@@ -106,6 +106,31 @@ def test_process_set_sweep_threshold_request__max_is_stored_explicitly(spec, sta
 
 @with_heze_and_later
 @spec_state_test
+def test_process_set_sweep_threshold_request__above_default(spec, state):
+    validator = _prepare_compounding(spec, state)
+    threshold = spec.MAX_EFFECTIVE_BALANCE_ELECTRA + spec.EFFECTIVE_BALANCE_INCREMENT
+    request = prepare_set_sweep_threshold_request(spec, state, 0, threshold)
+
+    yield from run_set_sweep_threshold_request_processing(spec, state, request)
+
+    assert _threshold_bytes(validator) == (2049).to_bytes(2, "little")
+    assert spec.get_sweep_threshold(validator) == threshold
+
+
+@with_heze_and_later
+@spec_state_test
+def test_process_set_sweep_threshold_request__max_effective_balance(spec, state):
+    validator = _prepare_compounding(spec, state)
+    request = prepare_set_sweep_threshold_request(spec, state, 0, spec.MAX_EFFECTIVE_BALANCE_HEZE)
+
+    yield from run_set_sweep_threshold_request_processing(spec, state, request)
+
+    assert _threshold_bytes(validator) == (8192).to_bytes(2, "little")
+    assert spec.get_sweep_threshold(validator) == spec.MAX_EFFECTIVE_BALANCE_HEZE
+
+
+@with_heze_and_later
+@spec_state_test
 def test_process_set_sweep_threshold_request__unchanged(spec, state):
     _prepare_compounding(spec, state)
     request = prepare_set_sweep_threshold_request(
@@ -186,6 +211,8 @@ def test_process_set_sweep_threshold_request__below_min_activation_balance(spec,
 @spec_state_test
 def test_process_set_sweep_threshold_request__above_max_effective_balance(spec, state):
     _prepare_compounding(spec, state)
-    request = prepare_set_sweep_threshold_request(spec, state, 0, _eth(spec, 2049))
+    request = prepare_set_sweep_threshold_request(
+        spec, state, 0, spec.MAX_EFFECTIVE_BALANCE_HEZE + spec.EFFECTIVE_BALANCE_INCREMENT
+    )
 
     yield from run_set_sweep_threshold_request_processing(spec, state, request, valid=False)

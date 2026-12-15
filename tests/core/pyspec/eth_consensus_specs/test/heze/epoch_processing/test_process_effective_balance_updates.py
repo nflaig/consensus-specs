@@ -54,3 +54,51 @@ def test_effective_balance_above_custom_sweep_threshold_within_hysteresis(spec, 
     yield from run_epoch_processing_with(spec, state, "process_effective_balance_updates")
 
     assert state.validators[0].effective_balance == _eth(spec, 100)
+
+
+@with_heze_and_later
+@spec_state_test
+def test_effective_balance_above_default_sweep_threshold(spec, state):
+    _prepare_sweep_threshold(
+        spec,
+        state,
+        spec.MAX_EFFECTIVE_BALANCE_HEZE,
+        spec.MAX_EFFECTIVE_BALANCE_ELECTRA,
+        _eth(spec, 4096),
+    )
+
+    yield from run_epoch_processing_with(spec, state, "process_effective_balance_updates")
+
+    assert state.validators[0].effective_balance == _eth(spec, 4096)
+
+
+@with_heze_and_later
+@spec_state_test
+def test_effective_balance_capped_at_max_effective_balance(spec, state):
+    _prepare_sweep_threshold(
+        spec,
+        state,
+        spec.MAX_EFFECTIVE_BALANCE_HEZE,
+        spec.MAX_EFFECTIVE_BALANCE_ELECTRA,
+        spec.MAX_EFFECTIVE_BALANCE_HEZE + _eth(spec, 100),
+    )
+
+    yield from run_epoch_processing_with(spec, state, "process_effective_balance_updates")
+
+    assert state.validators[0].effective_balance == spec.MAX_EFFECTIVE_BALANCE_HEZE
+
+
+@with_heze_and_later
+@spec_state_test
+def test_effective_balance_capped_at_default_sweep_threshold(spec, state):
+    _prepare_sweep_threshold(
+        spec,
+        state,
+        spec.MAX_EFFECTIVE_BALANCE_ELECTRA,
+        _eth(spec, 32),
+        _eth(spec, 4096),
+    )
+
+    yield from run_epoch_processing_with(spec, state, "process_effective_balance_updates")
+
+    assert state.validators[0].effective_balance == spec.MAX_EFFECTIVE_BALANCE_ELECTRA
