@@ -244,6 +244,24 @@ def test_gossip_sync_committee_contribution_and_proof__valid_at_period_boundary(
     )
 
 
+def has_repositioned_sync_committee_member(spec, state, slot):
+    """
+    Check if, at ``slot``, a validator is in the same subcommittee of the current
+    and the next sync committee, but at a different position.
+    """
+    state = state.copy()
+    spec.process_slots(state, slot)
+    subcommittee_size = spec.SYNC_COMMITTEE_SIZE // spec.SYNC_COMMITTEE_SUBNET_COUNT
+    for subcommittee_index in range(spec.SYNC_COMMITTEE_SUBNET_COUNT):
+        start = subcommittee_index * subcommittee_size
+        old_pubkeys = list(state.current_sync_committee.pubkeys[start : start + subcommittee_size])
+        new_pubkeys = list(state.next_sync_committee.pubkeys[start : start + subcommittee_size])
+        for pubkey in old_pubkeys:
+            if pubkey in new_pubkeys and new_pubkeys[old_pubkeys.index(pubkey)] != pubkey:
+                return True
+    return False
+
+
 @with_altair_and_later
 @spec_state_test
 @always_bls
@@ -253,7 +271,13 @@ def test_gossip_sync_committee_contribution_and_proof__missed_period_boundary_sl
     yield "topic", "meta", "sync_committee_contribution_and_proof"
 
     period_length = spec.Uint64(spec.EPOCHS_PER_SYNC_COMMITTEE_PERIOD) * spec.SLOTS_PER_EPOCH
-    contribution_slot = 2 * period_length - 1
+    # The first period boundary with a validator that keeps its subcommittee, but not its position
+    period = next(
+        period
+        for period in range(2, 8)
+        if has_repositioned_sync_committee_member(spec, state, period * period_length - 2)
+    )
+    contribution_slot = period * period_length - 1
     genesis_state = state.copy()
     store, genesis_block = get_genesis_forkchoice_store_and_block(spec, genesis_state)
     anchor = state_transition_and_sign_block(
