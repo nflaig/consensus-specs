@@ -1,5 +1,6 @@
 from .constants import (
     ALL_PHASES,
+    FORK_BOUNDARY_FORKS,
     MAINNET,
     MINIMAL,
 )
@@ -11,7 +12,7 @@ from .typing import (
     SpecForkName,
 )
 
-ALL_EXECUTABLE_SPEC_NAMES = ALL_PHASES
+ALL_EXECUTABLE_SPEC_NAMES = (*ALL_PHASES, *FORK_BOUNDARY_FORKS)
 
 # import the spec for each fork and preset
 for fork in ALL_EXECUTABLE_SPEC_NAMES:

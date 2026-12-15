@@ -14,6 +14,7 @@ ELECTRA = SpecForkName("electra")
 FULU = SpecForkName("fulu")
 GLOAS = SpecForkName("gloas")
 HEZE = SpecForkName("heze")
+IZAR = SpecForkName("izar")
 
 # Experimental phases (not included in default "ALL_PHASES"):
 EIP7805 = SpecForkName("eip7805")
@@ -41,10 +42,13 @@ ALL_PHASES = (
     EIP8148,
     EIP8205,
 )
+# The forks whose spec only covers the fork boundary. Their spec is built and can be
+# upgraded to, but the tests of earlier forks do not run on them.
+FORK_BOUNDARY_FORKS = (IZAR,)
 # The forks that have light client specs
 LIGHT_CLIENT_TESTING_FORKS = [item for item in MAINNET_FORKS if item != PHASE0] + [GLOAS]
 # The forks that output to the test vectors.
-TESTGEN_FORKS = (*MAINNET_FORKS, GLOAS, HEZE)
+TESTGEN_FORKS = (*MAINNET_FORKS, GLOAS, HEZE, IZAR)
 # Forks allowed in the test runner `--fork` flag, to fail fast in case of typos
 ALLOWED_TEST_RUNNER_FORKS = ALL_PHASES
 
@@ -60,6 +64,7 @@ PREVIOUS_FORK_OF = {
     FULU: ELECTRA,
     GLOAS: FULU,
     HEZE: GLOAS,
+    IZAR: HEZE,
     # Experimental patches
     EIP7805: HEZE,
     EIP8025: GLOAS,

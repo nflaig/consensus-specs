@@ -3,7 +3,11 @@ import sys
 import pytest
 
 from eth_consensus_specs.test import context
-from eth_consensus_specs.test.helpers.constants import ALL_PHASES, ALLOWED_TEST_RUNNER_FORKS
+from eth_consensus_specs.test.helpers.constants import (
+    ALL_PHASES,
+    ALLOWED_TEST_RUNNER_FORKS,
+    FORK_BOUNDARY_FORKS,
+)
 from eth_consensus_specs.utils.kzg import load_trusted_setup
 
 
@@ -34,10 +38,11 @@ def pytest_addoption(parser):
 
 def _validate_fork_name(forks):
     for fork in forks:
-        if fork not in set(ALLOWED_TEST_RUNNER_FORKS):
+        available_forks = (*ALLOWED_TEST_RUNNER_FORKS, *FORK_BOUNDARY_FORKS)
+        if fork not in set(available_forks):
             raise ValueError(
                 f'The given --fork argument "{fork}" is not an available fork.'
-                f" The available forks: {ALLOWED_TEST_RUNNER_FORKS}"
+                f" The available forks: {available_forks}"
             )
 
 
