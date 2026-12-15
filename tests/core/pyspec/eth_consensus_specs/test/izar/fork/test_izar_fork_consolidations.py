@@ -202,12 +202,12 @@ def test_fork_sets_maximum_effective_balance_from_sweep_threshold(spec, phases, 
     """
     post_spec = phases[IZAR]
     count = len(state.validators)
-    for index in range(8):
+    for index in range(10):
         prefix = (
             spec.ETH1_ADDRESS_WITHDRAWAL_PREFIX if index % 2 else spec.COMPOUNDING_WITHDRAWAL_PREFIX
         )
         set_credentials(spec, state, index, prefix)
-    register_validators(spec, state, range(8, count))
+    register_validators(spec, state, range(10, count))
     # In range
     register_validators(spec, state, [0, 1], sweep_threshold=100)
     # Below the minimum and above the maximum
@@ -217,13 +217,20 @@ def test_fork_sets_maximum_effective_balance_from_sweep_threshold(spec, phases, 
     register_validators(spec, state, [6, 7], sweep_threshold=40)
     state.balances[6] = 50 * ETH + 1
     state.balances[7] = 41 * ETH
+    # Below the effective balance, which the balance has dropped under
+    register_validators(spec, state, [8], sweep_threshold=40)
+    state.balances[8] = 41 * ETH - 1
+    state.validators[8].effective_balance = 41 * ETH
+    # Above the maximum that compounding credentials had so far
+    register_validators(spec, state, [9], sweep_threshold=4096)
 
     post_state = yield from run_fork_test(post_spec, state)
 
     maximums = [
         post_spec.get_max_effective_balance(validator) // ETH
-        for validator in post_state.validators[:8]
+        for validator in post_state.validators[:10]
     ]
-    assert maximums == [100, 100, 2048, 32, 2048, 32, 50, 40]
-    for validator in post_state.validators[:8]:
+    assert maximums == [100, 100, 2048, 32, 2048, 32, 50, 40, 40, 4096]
+    assert post_state.validators[8].effective_balance == 40 * ETH
+    for validator in post_state.validators[:10]:
         assert post_spec.has_compounding_withdrawal_credential(validator)
