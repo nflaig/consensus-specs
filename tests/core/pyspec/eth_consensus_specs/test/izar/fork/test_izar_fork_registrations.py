@@ -8,6 +8,7 @@ from eth_consensus_specs.test.helpers.izar.fork import (
     finalize_at,
     get_builder_payment_quorum,
     get_builder_pq_data,
+    get_legacy_keys,
     get_validator_pq_data,
     IZAR_FORK_TEST_META_TAGS,
     register_builders,
@@ -198,6 +199,8 @@ def test_fork_keeps_earlier_exits_of_unregistered_validators(spec, phases, state
     keeps its exit epoch, and its withdrawable epoch if it is earlier or the
     validator is slashed.
     """
+    post_spec = phases[IZAR]
+    delay = post_spec.config.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY
     finalize_at(spec, state, FINALIZED_EPOCH)
     epoch = spec.get_current_epoch(state)
     register_validators(spec, state, range(8, len(state.validators)))
@@ -207,26 +210,24 @@ def test_fork_keeps_earlier_exits_of_unregistered_validators(spec, phases, state
     # Exited before the upgrade, withdrawable long after
     state.validators[1].exit_epoch = epoch - 1
     state.validators[1].withdrawable_epoch = spec.FAR_FUTURE_EPOCH
-    # Slashed, with its penalty still to be applied
+    # Slashed, withdrawable later than an unregistered validator otherwise is
     state.validators[2].slashed = True
     state.validators[2].exit_epoch = epoch - 1
-    state.validators[2].withdrawable_epoch = epoch + spec.EPOCHS_PER_SLASHINGS_VECTOR
+    state.validators[2].withdrawable_epoch = epoch + delay + 1
     # Exit queued for after the upgrade
     state.validators[3].exit_epoch = epoch + 4
     state.validators[3].withdrawable_epoch = (
         epoch + 4 + spec.config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY
     )
 
-    post_spec = phases[IZAR]
     post_state = yield from run_fork_test(post_spec, state)
 
-    delay = post_spec.config.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY
     assert post_state.validators[0].exit_epoch == epoch - 2
     assert post_state.validators[0].withdrawable_epoch == epoch - 1
     assert post_state.validators[1].exit_epoch == epoch - 1
     assert post_state.validators[1].withdrawable_epoch == epoch + delay
     assert post_state.validators[2].exit_epoch == epoch - 1
-    assert post_state.validators[2].withdrawable_epoch == epoch + spec.EPOCHS_PER_SLASHINGS_VECTOR
+    assert post_state.validators[2].withdrawable_epoch == epoch + delay + 1
     assert post_state.validators[3].exit_epoch == epoch
     assert post_state.validators[3].withdrawable_epoch == (
         epoch + 4 + spec.config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY
@@ -278,6 +279,32 @@ def test_fork_exits_unregistered_builders(spec, phases, state):
         assert post_state.builders[index].withdrawable_epoch == epoch
     assert post_state.builder_pending_payments[0].withdrawal.builder_index == 0
     assert [int(w.builder_index) for w in post_state.builder_pending_withdrawals] == [1, 2]
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@with_state
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_ignores_builder_registration_of_derived_key(spec, phases, state):
+    """
+    A builder registration of the key derived from the BLS public key of a
+    builder is ignored, as for validators.
+    """
+    assert len(state.builders) >= 2
+    post_spec = phases[IZAR]
+    register_validators(spec, state)
+    derived_key = get_legacy_keys(state.builders[1].pubkey)[0]
+    state.builder_pq_registrations.append(
+        spec.BuilderPQRegistration(
+            builder_pubkey=state.builders[0].pubkey, pq_data=derived_key, slot=0
+        )
+    )
+
+    post_state = yield from run_fork_test(post_spec, state)
+
+    assert post_state.builders[1].pubkey == derived_key
+    assert post_state.builders[0].pubkey == get_legacy_keys(state.builders[0].pubkey)[0]
+    assert post_state.builders[0].withdrawable_epoch == post_state.fork.epoch
 
 
 @with_phases(phases=[HEZE], other_phases=[IZAR])

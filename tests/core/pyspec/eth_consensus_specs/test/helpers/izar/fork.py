@@ -21,6 +21,17 @@ def get_validator_pq_data(index):
     )
 
 
+def get_legacy_keys(pubkey):
+    """
+    The XMSS public key and the VRF root derived from the BLS public key
+    ``pubkey``, which a validator or builder without a registration gets.
+    """
+    return (
+        shake_256(bytes(pubkey) + b"\x00").digest(40),
+        shake_256(bytes(pubkey) + b"\x01").digest(40),
+    )
+
+
 def get_builder_pq_data(index):
     """
     The XMSS public key that builder ``index`` registers.
@@ -188,10 +199,7 @@ def run_fork_test(post_spec, pre_state):
     # is finalized and does not name a key derived from a BLS public key. Any
     # other validator gets the keys derived from its BLS public key and is
     # exited.
-    legacy_pubkeys = {
-        bytes(post_spec.compute_legacy_xmss_pubkey(validator.pubkey))
-        for validator in pre_state.validators
-    }
+    legacy_pubkeys = {get_legacy_keys(validator.pubkey)[0] for validator in pre_state.validators}
     finalized_registrations = [
         registration
         for registration in pre_state.validator_pq_registrations
@@ -271,8 +279,9 @@ def run_fork_test(post_spec, pre_state):
             assert post_validator.effective_balance == min(effective_balance, max_effective_balance)
             continue
         assert bytes(post_validator.withdrawal_credentials) == pre_credentials
-        assert post_validator.pubkey == post_spec.compute_legacy_xmss_pubkey(pre_validator.pubkey)
-        assert post_validator.vrf_root == post_spec.compute_legacy_vrf_root(pre_validator.pubkey)
+        legacy_pubkey, legacy_vrf_root = get_legacy_keys(pre_validator.pubkey)
+        assert bytes(post_validator.pubkey) == legacy_pubkey
+        assert bytes(post_validator.vrf_root) == legacy_vrf_root
         if index in consolidated:
             # A consolidated validator has nothing left to withdraw
             assert post_validator.effective_balance == 0
@@ -291,10 +300,7 @@ def run_fork_test(post_spec, pre_state):
 
     # A builder takes the key it registered, or the key derived from its BLS
     # public key and can withdraw at once
-    legacy_builder_pubkeys = {
-        bytes(post_spec.compute_legacy_xmss_pubkey(builder.pubkey))
-        for builder in pre_state.builders
-    }
+    legacy_builder_pubkeys = {get_legacy_keys(builder.pubkey)[0] for builder in pre_state.builders}
     registered_builders = {
         bytes(registration.builder_pubkey): bytes(registration.pq_data)
         for registration in pre_state.builder_pq_registrations
@@ -309,7 +315,7 @@ def run_fork_test(post_spec, pre_state):
             assert bytes(post_builder.pubkey) == registered_builders[bytes(pre_builder.pubkey)]
             assert post_builder.withdrawable_epoch == pre_builder.withdrawable_epoch
         else:
-            assert post_builder.pubkey == post_spec.compute_legacy_xmss_pubkey(pre_builder.pubkey)
+            assert bytes(post_builder.pubkey) == get_legacy_keys(pre_builder.pubkey)[0]
             assert post_builder.withdrawable_epoch == min(pre_builder.withdrawable_epoch, epoch)
 
     # The pending payments of an unregistered builder are paid if they reached
