@@ -86,8 +86,10 @@ def test_withdrawal_request_names_xmss_key(spec, phases, state):
 @with_state
 def test_switch_to_compounding_request_names_xmss_key(spec, phases, state):
     post_spec = phases[IZAR]
-    set_credentials(spec, state, 5, spec.ETH1_ADDRESS_WITHDRAWAL_PREFIX)
     state = upgrade_registered_state(spec, post_spec, state)
+    # The upgrade gives every registered validator compounding credentials,
+    # so only a validator deposited after it can have others
+    set_credentials(post_spec, state, 5, post_spec.ETH1_ADDRESS_WITHDRAWAL_PREFIX)
     pubkey = get_deposit_pubkey(state.validators[5].pubkey)
 
     # By the XMSS public key without its prefix: ignored
@@ -239,6 +241,7 @@ def test_requests_of_last_payload_before_upgrade(spec, phases, state):
         "source_address": ADDRESS,
         "validator_pubkey": state.validators[5].pubkey,
         "pq_data": get_validator_pq_data(len(state.validators)),
+        "target_pubkey": state.validators[5].pubkey,
     }
     builder_registration = {
         "source_address": state.builders[0].execution_address,

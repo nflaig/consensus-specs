@@ -7,8 +7,13 @@
 - [Introduction](#introduction)
 - [Configs](#configs)
 - [Helpers](#helpers)
+  - [New `set_max_effective_balance`](#new-set_max_effective_balance)
   - [New `remove_unfinalized_pq_registrations`](#new-remove_unfinalized_pq_registrations)
   - [New `get_validator_pq_registrations`](#new-get_validator_pq_registrations)
+  - [New `get_consolidation_targets`](#new-get_consolidation_targets)
+  - [New `apply_upgrade_consolidation`](#new-apply_upgrade_consolidation)
+  - [New `get_upgrade_max_effective_balance`](#new-get_upgrade_max_effective_balance)
+  - [New `process_validator_pq_registrations`](#new-process_validator_pq_registrations)
   - [New `get_builder_pq_registrations`](#new-get_builder_pq_registrations)
   - [New `compute_validators`](#new-compute_validators)
   - [New `compute_builders`](#new-compute_builders)
@@ -30,6 +35,10 @@ builders their XMSS public key, through [Heze](../heze/beacon-chain.md) PQ
 registrations. At the fork, each takes its registered keys in place of its BLS
 public key, and each without a finalized PQ registration is exited.
 
+A validator can also register to be consolidated into another validator. At the
+fork, its balance moves to that validator without consuming churn, and it is
+exited.
+
 ## Configs
 
 Warning: this configuration is not definitive.
@@ -40,6 +49,23 @@ Warning: this configuration is not definitive.
 | `IZAR_FORK_EPOCH`   | `Epoch(18446744073709551615)` **TBD** |
 
 ## Helpers
+
+### New `set_max_effective_balance`
+
+*[New in Izar:EIP8483]*
+
+```python
+def set_max_effective_balance(validator: heze.Validator, max_effective_balance: Gwei) -> None:
+    """
+    Store ``max_effective_balance`` in bytes 1 and 2 of the compounding
+    withdrawal credentials of ``validator``.
+    """
+    credentials = validator.withdrawal_credentials
+    increments = Uint16(max_effective_balance // EFFECTIVE_BALANCE_INCREMENT)
+    validator.withdrawal_credentials = Bytes32(
+        credentials[:1] + uint_to_bytes(increments) + credentials[3:]
+    )
+```
 
 ### New `remove_unfinalized_pq_registrations`
 
@@ -75,20 +101,149 @@ def remove_unfinalized_pq_registrations(pre: heze.BeaconState) -> None:
 a registration of it is ignored. Otherwise, two validators could share the same
 XMSS public key.
 
+*Note*: A registration of a consolidation carries no PQ material. Its validator
+counts as unregistered, whether or not the consolidation is applied.
+
 ```python
 def get_validator_pq_registrations(
     pre: heze.BeaconState,
 ) -> Sequence[heze.ValidatorPQRegistration]:
     """
-    Return the validator registrations, except those whose XMSS public key is
-    derived from the BLS public key of a validator.
+    Return the registrations of validators for themselves, except those whose
+    XMSS public key is derived from the BLS public key of a validator.
     """
     legacy_pubkeys = [compute_legacy_xmss_pubkey(validator.pubkey) for validator in pre.validators]
     return [
         registration
         for registration in pre.validator_pq_registrations
-        if XMSSPubkey(registration.pq_data[:40]) not in legacy_pubkeys
+        if registration.target_index == registration.validator_index
+        and XMSSPubkey(registration.pq_data[:40]) not in legacy_pubkeys
     ]
+```
+
+### New `get_consolidation_targets`
+
+*[New in Izar:EIP8483]*
+
+```python
+def get_consolidation_targets(pre: heze.BeaconState) -> dict[ValidatorIndex, ValidatorIndex]:
+    """
+    Return the target of each validator that registered a consolidation into a
+    validator that holds a registration for itself.
+    """
+    registered = {
+        registration.validator_index for registration in get_validator_pq_registrations(pre)
+    }
+    target_of: dict[ValidatorIndex, ValidatorIndex] = {}
+    for registration in pre.validator_pq_registrations:
+        if registration.target_index == registration.validator_index:
+            continue
+        if registration.target_index not in registered:
+            continue
+        target_of[registration.validator_index] = registration.target_index
+    return target_of
+```
+
+### New `apply_upgrade_consolidation`
+
+*[New in Izar:EIP8483]*
+
+```python
+def apply_upgrade_consolidation(
+    pre: heze.BeaconState, source: ValidatorIndex, target: ValidatorIndex
+) -> None:
+    """
+    Move ``source``'s balance into ``target`` and exit ``source`` at the
+    upgrade epoch.
+    """
+    epoch = heze.get_current_epoch(pre)
+    heze.increase_balance(pre, target, pre.balances[source])
+    pre.balances[source] = Gwei(0)
+    source_validator = pre.validators[source]
+    source_validator.effective_balance = Gwei(0)
+    source_validator.exit_epoch = epoch
+    source_validator.withdrawable_epoch = epoch
+```
+
+### New `get_upgrade_max_effective_balance`
+
+*[New in Izar:EIP8483]*
+
+*Note*: A sweep threshold more than `EFFECTIVE_BALANCE_INCREMENT` below the
+balance is raised to the balance, so that a registration cannot be used to
+withdraw without consuming churn.
+
+```python
+def get_upgrade_max_effective_balance(
+    pre: heze.BeaconState, registration: heze.ValidatorPQRegistration
+) -> Gwei:
+    """
+    Return the maximum effective balance for the validator of ``registration``:
+    its sweep threshold, or the maximum it had when that is out of range,
+    raised to its balance when more than one increment below it.
+    """
+    index = registration.validator_index
+    max_effective_balance = Gwei(registration.sweep_threshold) * EFFECTIVE_BALANCE_INCREMENT
+    if (
+        max_effective_balance < MIN_ACTIVATION_BALANCE
+        or max_effective_balance > MAX_EFFECTIVE_BALANCE_IZAR
+    ):
+        max_effective_balance = heze.get_max_effective_balance(pre.validators[index])
+    balance = pre.balances[index]
+    if max_effective_balance + EFFECTIVE_BALANCE_INCREMENT < balance:
+        max_effective_balance = min(
+            balance - balance % EFFECTIVE_BALANCE_INCREMENT, MAX_EFFECTIVE_BALANCE_IZAR
+        )
+    return max_effective_balance
+```
+
+### New `process_validator_pq_registrations`
+
+*[New in Izar:EIP8483]*
+
+*Note*: Consolidations consume no churn. One is not applied if its target does
+not hold a registration for itself, or if it would leave its target more than
+`EFFECTIVE_BALANCE_INCREMENT` above `MAX_EFFECTIVE_BALANCE_IZAR`, an excess that
+the sweep would withdraw at once. Its source is then unregistered.
+Consolidations are considered in the order of `validator_pq_registrations`.
+
+*Note*: Heze ensures that a validator that registered a consolidation is neither
+the source nor the target of a pending consolidation, so
+`pending_consolidations` is left as it is. A pending deposit for a consolidated
+source stays on the source to be withdrawn by the sweep, and its pending partial
+withdrawals are not processed, since it has exited.
+
+```python
+def process_validator_pq_registrations(pre: heze.BeaconState) -> None:
+    """
+    Consolidate each validator that registered a consolidation into its target,
+    then give each registered validator compounding withdrawal credentials
+    that hold its maximum effective balance.
+    """
+    targets: set[ValidatorIndex] = set()
+    for source, target in get_consolidation_targets(pre).items():
+        consolidated_balance = pre.balances[source] + pre.balances[target]
+        if consolidated_balance > MAX_EFFECTIVE_BALANCE_IZAR + EFFECTIVE_BALANCE_INCREMENT:
+            continue
+        apply_upgrade_consolidation(pre, source, target)
+        targets.add(target)
+
+    # The maximum effective balances depend on the balances after consolidation
+    for registration in get_validator_pq_registrations(pre):
+        index = registration.validator_index
+        validator = pre.validators[index]
+        max_effective_balance = get_upgrade_max_effective_balance(pre, registration)
+        if heze.has_eth1_withdrawal_credential(validator):
+            validator.withdrawal_credentials = Bytes32(
+                COMPOUNDING_WITHDRAWAL_PREFIX + validator.withdrawal_credentials[1:]
+            )
+        if heze.has_compounding_withdrawal_credential(validator):
+            set_max_effective_balance(validator, max_effective_balance)
+        # A target counts its consolidated balance at once
+        if index in targets:
+            balance = pre.balances[index]
+            validator.effective_balance = balance - balance % EFFECTIVE_BALANCE_INCREMENT
+        validator.effective_balance = min(validator.effective_balance, max_effective_balance)
 ```
 
 ### New `get_builder_pq_registrations`
@@ -331,6 +486,8 @@ def upgrade_to_izar(pre: heze.BeaconState) -> BeaconState:
     epoch = heze.get_current_epoch(pre)
     # [New in Izar:EIP8530]
     remove_unfinalized_pq_registrations(pre)
+    # [New in Izar:EIP8483]
+    process_validator_pq_registrations(pre)
     # [New in Izar:EIP8530]
     validators = compute_validators(pre)
 

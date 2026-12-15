@@ -24,7 +24,9 @@ def register(spec, state, index, slot, pq_data=None):
     if pq_data is None:
         pq_data = get_validator_pq_data(index)
     state.validator_pq_registrations.append(
-        spec.ValidatorPQRegistration(validator_index=index, pq_data=pq_data, slot=slot)
+        spec.ValidatorPQRegistration(
+            validator_index=index, pq_data=pq_data, target_index=index, slot=slot
+        )
     )
 
 
@@ -108,6 +110,7 @@ def test_fork_drops_registration_updated_after_finality(spec, phases, state):
             source_address=address,
             validator_pubkey=state.validators[3].pubkey,
             pq_data=get_validator_pq_data(len(state.validators)),
+            target_pubkey=state.validators[3].pubkey,
         ),
     )
     assert state.validator_pq_registrations[3].slot == state.slot
