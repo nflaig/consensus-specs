@@ -111,7 +111,6 @@ def test_fork_drops_registration_updated_after_finality(spec, phases, state):
             source_address=address,
             validator_pubkey=state.validators[3].pubkey,
             pq_data=get_validator_pq_data(len(state.validators)),
-            target_pubkey=state.validators[3].pubkey,
         ),
     )
     assert state.validator_pq_registrations[3].slot == state.slot

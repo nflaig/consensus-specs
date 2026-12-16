@@ -241,7 +241,6 @@ def test_requests_of_last_payload_before_upgrade(spec, phases, state):
         "source_address": ADDRESS,
         "validator_pubkey": state.validators[5].pubkey,
         "pq_data": get_validator_pq_data(len(state.validators)),
-        "target_pubkey": state.validators[5].pubkey,
     }
     builder_registration = {
         "source_address": state.builders[0].execution_address,

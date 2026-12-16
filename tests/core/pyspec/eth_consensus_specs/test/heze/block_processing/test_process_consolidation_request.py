@@ -19,6 +19,7 @@ from eth_consensus_specs.test.helpers.withdrawals import (
 )
 from eth_consensus_specs.test.heze.block_processing.test_process_validator_pq_registration_request import (
     get_validator_pq_registrations,
+    prepare_validator_pq_consolidation_request,
     prepare_validator_pq_registration_request,
 )
 
@@ -110,9 +111,7 @@ def test_process_consolidation_request__removes_source_pq_consolidation(spec, st
     )
     spec.process_validator_pq_registration_request(
         state,
-        prepare_validator_pq_registration_request(
-            spec, state, source_index, b"\x00" * 80, target_index=pq_target_index
-        ),
+        prepare_validator_pq_consolidation_request(spec, state, source_index, pq_target_index),
     )
     consolidation = spec.ConsolidationRequest(
         source_address=source_address,
@@ -156,9 +155,7 @@ def test_process_consolidation_request__keeps_pq_consolidations_into_source(spec
     )
     spec.process_validator_pq_registration_request(
         state,
-        prepare_validator_pq_registration_request(
-            spec, state, pq_source_index, b"\x00" * 80, target_index=source_index
-        ),
+        prepare_validator_pq_consolidation_request(spec, state, pq_source_index, source_index),
     )
     consolidation = spec.ConsolidationRequest(
         source_address=source_address,
@@ -183,8 +180,8 @@ def test_process_consolidation_request__keeps_pq_consolidations_into_source(spec
 @single_phase
 def test_process_consolidation_request__target_registered_pq_consolidation(spec, state):
     """
-    Test that a consolidation request is ignored if its target has registered
-    a PQ consolidation into another validator.
+    Test that a consolidation request is processed if its target has registered
+    a PQ consolidation into another validator, and that the target keeps it.
     """
     # Move state forward SHARD_COMMITTEE_PERIOD epochs to allow for consolidation
     state.slot += spec.Uint64(spec.config.SHARD_COMMITTEE_PERIOD) * spec.SLOTS_PER_EPOCH
@@ -201,9 +198,7 @@ def test_process_consolidation_request__target_registered_pq_consolidation(spec,
     )
     spec.process_validator_pq_registration_request(
         state,
-        prepare_validator_pq_registration_request(
-            spec, state, target_index, b"\x00" * 80, target_index=pq_target_index
-        ),
+        prepare_validator_pq_consolidation_request(spec, state, target_index, pq_target_index),
     )
     consolidation = spec.ConsolidationRequest(
         source_address=source_address,
@@ -211,4 +206,9 @@ def test_process_consolidation_request__target_registered_pq_consolidation(spec,
         target_pubkey=state.validators[target_index].pubkey,
     )
 
-    yield from run_consolidation_processing(spec, state, consolidation, success=False)
+    yield from run_consolidation_processing(spec, state, consolidation)
+
+    assert get_validator_pq_registrations(state) == [
+        (pq_target_index, pq_target_index, b"\x33" * 80, 32),
+        (target_index, pq_target_index, b"\x00" * 80, 0),
+    ]
