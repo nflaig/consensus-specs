@@ -52,7 +52,7 @@ def finalize_at(spec, state, epoch):
     return spec.compute_start_slot_at_epoch(epoch)
 
 
-def register_validators(spec, state, indices=None, slot=0):
+def register_validators(spec, state, indices=None, slot=0, sweep_threshold=0):
     """
     Add a PQ registration last written at ``slot`` for each of ``indices``,
     every validator by default.
@@ -65,6 +65,7 @@ def register_validators(spec, state, indices=None, slot=0):
                 validator_index=index,
                 pq_data=get_validator_pq_data(index),
                 target_index=index,
+                sweep_threshold=sweep_threshold,
                 slot=slot,
             )
         )
@@ -154,7 +155,6 @@ def run_fork_test(post_spec, pre_state):
         "block_roots",
         "state_roots",
         "historical_roots",
-        "balances",
         "randao_mixes",
         "slashings",
         "previous_epoch_participation",
@@ -200,35 +200,95 @@ def run_fork_test(post_spec, pre_state):
     # other validator gets the keys derived from its BLS public key and is
     # exited.
     legacy_pubkeys = {get_legacy_keys(validator.pubkey)[0] for validator in pre_state.validators}
-    registered = {
-        int(registration.validator_index): bytes(registration.pq_data)
+    finalized_registrations = [
+        registration
         for registration in pre_state.validator_pq_registrations
         if registration.slot <= finalized_slot
-        and registration.target_index == registration.validator_index
+    ]
+    registered = {
+        int(registration.validator_index): registration
+        for registration in finalized_registrations
+        if registration.target_index == registration.validator_index
         and bytes(registration.pq_data[:40]) not in legacy_pubkeys
     }
+
+    # A validator that registered a consolidation is consolidated into its
+    # target, in the order of the registrations, if the target is registered
+    # and stays within the maximum effective balance
+    increment = int(post_spec.EFFECTIVE_BALANCE_INCREMENT)
+    max_balance = int(post_spec.MAX_EFFECTIVE_BALANCE_IZAR)
+    balances = [int(balance) for balance in pre_state.balances]
+    consolidated = {}
+    for registration in finalized_registrations:
+        source = int(registration.validator_index)
+        target = int(registration.target_index)
+        if source == target or target not in registered:
+            continue
+        if balances[source] + balances[target] > max_balance + increment:
+            continue
+        balances[target] += balances[source]
+        balances[source] = 0
+        consolidated[source] = target
+    assert [int(balance) for balance in post_state.balances] == balances
+
     assert len(post_state.validators) == len(pre_state.validators)
     for index, (pre_validator, post_validator) in enumerate(
         zip(pre_state.validators, post_state.validators, strict=True)
     ):
         stable_validator_fields = [
-            "withdrawal_credentials",
-            "effective_balance",
             "slashed",
             "activation_eligibility_epoch",
             "activation_epoch",
         ]
         for field in stable_validator_fields:
             assert getattr(pre_validator, field) == getattr(post_validator, field), field
+        pre_credentials = bytes(pre_validator.withdrawal_credentials)
         if index in registered:
-            assert bytes(post_validator.pubkey) == registered[index][:40]
-            assert bytes(post_validator.vrf_root) == registered[index][40:]
+            registration = registered[index]
+            assert bytes(post_validator.pubkey) == bytes(registration.pq_data[:40])
+            assert bytes(post_validator.vrf_root) == bytes(registration.pq_data[40:])
             assert post_validator.exit_epoch == pre_validator.exit_epoch
             assert post_validator.withdrawable_epoch == pre_validator.withdrawable_epoch
+            # Its maximum effective balance is its sweep threshold, or the one
+            # it had if that is out of range, raised to its balance
+            is_compounding = pre_credentials[:1] == bytes(post_spec.COMPOUNDING_WITHDRAWAL_PREFIX)
+            is_eth1 = pre_credentials[:1] == bytes(post_spec.ETH1_ADDRESS_WITHDRAWAL_PREFIX)
+            max_effective_balance = int(registration.sweep_threshold) * increment
+            if not int(post_spec.MIN_ACTIVATION_BALANCE) <= max_effective_balance <= max_balance:
+                max_effective_balance = int(
+                    post_spec.MAX_EFFECTIVE_BALANCE_ELECTRA
+                    if is_compounding
+                    else post_spec.MIN_ACTIVATION_BALANCE
+                )
+            if max_effective_balance + increment < balances[index]:
+                max_effective_balance = min(balances[index] // increment * increment, max_balance)
+            # It is kept in its credentials, which are compounding from now on
+            if is_compounding or is_eth1:
+                assert bytes(post_validator.withdrawal_credentials) == (
+                    bytes(post_spec.COMPOUNDING_WITHDRAWAL_PREFIX)
+                    + (max_effective_balance // increment).to_bytes(2, "little")
+                    + pre_credentials[3:]
+                )
+                assert post_spec.get_max_effective_balance(post_validator) == max_effective_balance
+            else:
+                assert bytes(post_validator.withdrawal_credentials) == pre_credentials
+            if index in consolidated.values():
+                effective_balance = balances[index] // increment * increment
+            else:
+                effective_balance = int(pre_validator.effective_balance)
+            assert post_validator.effective_balance == min(effective_balance, max_effective_balance)
             continue
+        assert bytes(post_validator.withdrawal_credentials) == pre_credentials
         legacy_pubkey, legacy_vrf_root = get_legacy_keys(pre_validator.pubkey)
         assert bytes(post_validator.pubkey) == legacy_pubkey
         assert bytes(post_validator.vrf_root) == legacy_vrf_root
+        if index in consolidated:
+            # A consolidated validator has nothing left to withdraw
+            assert post_validator.effective_balance == 0
+            assert post_validator.exit_epoch == epoch
+            assert post_validator.withdrawable_epoch == epoch
+            continue
+        assert post_validator.effective_balance == pre_validator.effective_balance
         assert post_validator.exit_epoch == min(pre_validator.exit_epoch, epoch)
         if pre_validator.slashed:
             assert post_validator.withdrawable_epoch == pre_validator.withdrawable_epoch

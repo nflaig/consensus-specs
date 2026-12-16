@@ -11,6 +11,8 @@
 - [Constants](#constants)
   - [Deposits](#deposits)
   - [Legacy domains](#legacy-domains)
+- [Presets](#presets)
+  - [Gwei values](#gwei-values)
 - [Configs](#configs)
   - [Time parameters](#time-parameters)
 - [Containers](#containers)
@@ -28,7 +30,10 @@
 - [Helpers](#helpers)
   - [Crypto](#crypto)
     - [New `shake256`](#new-shake256)
+  - [Math](#math)
+    - [New `bytes_to_uint16`](#new-bytes_to_uint16)
   - [Misc](#misc)
+    - [Modified `compute_balance_weighted_selection`](#modified-compute_balance_weighted_selection)
     - [New `compute_legacy_xmss_pubkey`](#new-compute_legacy_xmss_pubkey)
     - [New `compute_legacy_vrf_root`](#new-compute_legacy_vrf_root)
     - [New `compute_deposit_pubkey`](#new-compute_deposit_pubkey)
@@ -36,6 +41,7 @@
     - [New `compute_deposit_vrf_root`](#new-compute_deposit_vrf_root)
   - [Predicates](#predicates)
     - [New `is_legacy_pubkey`](#new-is_legacy_pubkey)
+    - [Modified `get_max_effective_balance`](#modified-get_max_effective_balance)
     - [Modified `is_pending_validator`](#modified-is_pending_validator)
   - [Beacon state mutators](#beacon-state-mutators)
     - [Modified `queue_excess_active_balance`](#modified-queue_excess_active_balance)
@@ -138,6 +144,19 @@ set, so no BLS public key starts with `XMSS_DEPOSIT_PREFIX`.
 | `LEGACY_XMSS_PUBKEY_DOMAIN`    | `Bytes1("0x00")` |
 | `LEGACY_VRF_ROOT_DOMAIN`       | `Bytes1("0x01")` |
 | `LEGACY_DEPOSIT_PUBKEY_DOMAIN` | `Bytes1("0x02")` |
+
+## Presets
+
+### Gwei values
+
+*[New in Izar:EIP8483]*
+
+| Name                         | Value                                       |
+| ---------------------------- | ------------------------------------------- |
+| `MAX_EFFECTIVE_BALANCE_IZAR` | `Gwei(2**13 * 10**9)` (= 8,192,000,000,000) |
+
+*Note*: See [`get_max_effective_balance`](#modified-get_max_effective_balance)
+for how a validator sets its maximum effective balance.
 
 ## Configs
 
@@ -365,7 +384,65 @@ def shake256(data: bytes) -> Bytes40:
     return Bytes40(shake256_hash(data).digest(40))
 ```
 
+### Math
+
+#### New `bytes_to_uint16`
+
+*[New in Izar:EIP8483]*
+
+```python
+def bytes_to_uint16(data: bytes) -> Uint16:
+    """
+    Return the integer deserialization of ``data`` interpreted as ``ENDIANNESS``-endian.
+    """
+    return Uint16(int.from_bytes(data, ENDIANNESS))
+```
+
 ### Misc
+
+#### Modified `compute_balance_weighted_selection`
+
+*[Modified in Izar:EIP8483]*
+
+*Note*: Proposers and the payload timeliness committee are drawn in proportion
+to effective balances up to `MAX_EFFECTIVE_BALANCE_IZAR`.
+
+```python
+def compute_balance_weighted_selection(
+    state: BeaconState,
+    indices: Sequence[ValidatorIndex],
+    seed: Bytes32,
+    size: Uint64,
+    shuffle_indices: bool,
+) -> Sequence[ValidatorIndex]:
+    """
+    Return ``size`` indices sampled by effective balance, using ``indices``
+    as candidates. If ``shuffle_indices`` is ``True``, candidate indices
+    are themselves sampled from ``indices`` by shuffling it, otherwise
+    ``indices`` is traversed in order. The returned list can contain duplicates.
+    """
+    MAX_RANDOM_VALUE = 2**16 - 1
+    total = Uint64(len(indices))
+    assert total > 0
+    effective_balances = [state.validators[index].effective_balance for index in indices]
+    selected: list[ValidatorIndex] = []
+    i = Uint64(0)
+    while len(selected) < size:
+        offset = i % 16 * 2
+        if offset == 0:
+            random_bytes = sha256(seed + uint_to_bytes(i // 16))
+        next_index = i % total
+        if shuffle_indices:
+            next_index = compute_shuffled_index(next_index, total, seed)
+        weight = effective_balances[next_index] * MAX_RANDOM_VALUE
+        random_value = bytes_to_uint64(random_bytes[offset : offset + 2])
+        # [Modified in Izar:EIP8483]
+        threshold = MAX_EFFECTIVE_BALANCE_IZAR * random_value
+        if weight >= threshold:
+            selected.append(indices[next_index])
+        i += 1
+    return selected
+```
 
 #### New `compute_legacy_xmss_pubkey`
 
@@ -454,6 +531,31 @@ def is_legacy_pubkey(pubkey: Bytes48) -> bool:
     Check if ``pubkey`` is a BLS public key rather than an XMSS public key.
     """
     return pubkey[:8] != XMSS_DEPOSIT_PREFIX
+```
+
+#### Modified `get_max_effective_balance`
+
+*[Modified in Izar:EIP8483]*
+
+*Note*: Bytes 1 and 2 of compounding withdrawal credentials hold the maximum
+effective balance in ETH, little-endian, as in EIP-8148. A value outside
+`[MIN_ACTIVATION_BALANCE, MAX_EFFECTIVE_BALANCE_IZAR]`, including zero, means
+`MAX_EFFECTIVE_BALANCE_ELECTRA`.
+
+```python
+def get_max_effective_balance(validator: Validator) -> Gwei:
+    """
+    Get max effective balance for ``validator``.
+    """
+    if has_compounding_withdrawal_credential(validator):
+        # [New in Izar:EIP8483]
+        increments = bytes_to_uint16(validator.withdrawal_credentials[1:3])
+        max_effective_balance = Gwei(increments) * EFFECTIVE_BALANCE_INCREMENT
+        if MIN_ACTIVATION_BALANCE <= max_effective_balance <= MAX_EFFECTIVE_BALANCE_IZAR:
+            return max_effective_balance
+        return MAX_EFFECTIVE_BALANCE_ELECTRA
+    else:
+        return MIN_ACTIVATION_BALANCE
 ```
 
 #### Modified `is_pending_validator`
