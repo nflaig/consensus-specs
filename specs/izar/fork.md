@@ -207,11 +207,12 @@ not hold a registration for itself, or if it would leave its target more than
 the sweep would withdraw at once. Its source is then unregistered.
 Consolidations are considered in the order of `validator_pq_registrations`.
 
-*Note*: Heze ensures that a validator that registered a consolidation is neither
-the source nor the target of a pending consolidation, so
-`pending_consolidations` is left as it is. A pending deposit for a consolidated
-source stays on the source to be withdrawn by the sweep, and its pending partial
-withdrawals are not processed, since it has exited.
+*Note*: A validator that registered a consolidation cannot be the source of a
+pending consolidation, but it can be the target of one. That balance reaches it
+after it has exited and is withdrawn by the sweep, so `pending_consolidations`
+is left as it is. A pending deposit for a consolidated source is withdrawn the
+same way, and its pending partial withdrawals are not processed, since it has
+exited.
 
 ```python
 def process_validator_pq_registrations(pre: heze.BeaconState) -> None:

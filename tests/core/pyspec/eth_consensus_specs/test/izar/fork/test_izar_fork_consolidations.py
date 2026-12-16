@@ -76,6 +76,35 @@ def test_fork_applies_consolidation(spec, phases, state):
 @spec_test
 @with_state
 @with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_applies_consolidation_of_pending_consolidation_target(spec, phases, state):
+    """
+    A validator that registered a consolidation is consolidated even if it is
+    the target of a pending consolidation, which is kept and reaches it after
+    it has exited.
+    """
+    set_credentials(spec, state, TARGET, spec.COMPOUNDING_WITHDRAWAL_PREFIX)
+    register_validators(spec, state)
+    register_builders(spec, state)
+    register_consolidation(spec, state, SOURCE, TARGET)
+    pending_consolidation = spec.PendingConsolidation(source_index=5, target_index=SOURCE)
+    state.pending_consolidations.append(pending_consolidation)
+    balance = state.balances[SOURCE] + state.balances[TARGET]
+
+    post_spec = phases[IZAR]
+    post_state = yield from run_fork_test(post_spec, state)
+
+    epoch = post_state.fork.epoch
+    assert post_state.balances[SOURCE] == 0
+    assert post_state.balances[TARGET] == balance
+    assert post_state.validators[SOURCE].exit_epoch == epoch
+    assert post_state.validators[SOURCE].withdrawable_epoch == epoch
+    assert list(post_state.pending_consolidations) == [pending_consolidation]
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@with_state
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
 def test_fork_applies_consolidations_into_one_target_up_to_maximum(spec, phases, state):
     """
     Consolidations into one target are applied in the order of their
