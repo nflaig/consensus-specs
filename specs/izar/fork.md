@@ -75,19 +75,24 @@ def remove_unfinalized_pq_registrations(pre: heze.BeaconState) -> None:
 a registration of it is ignored. Otherwise, two validators could share the same
 XMSS public key.
 
+*Note*: A registration of a consolidation carries no PQ material, so its
+validator counts as unregistered. This specification does not apply
+consolidations.
+
 ```python
 def get_validator_pq_registrations(
     pre: heze.BeaconState,
 ) -> Sequence[heze.ValidatorPQRegistration]:
     """
-    Return the validator registrations, except those whose XMSS public key is
-    derived from the BLS public key of a validator.
+    Return the registrations of validators for themselves, except those whose
+    XMSS public key is derived from the BLS public key of a validator.
     """
     legacy_pubkeys = [compute_legacy_xmss_pubkey(validator.pubkey) for validator in pre.validators]
     return [
         registration
         for registration in pre.validator_pq_registrations
-        if XMSSPubkey(registration.pq_data[:40]) not in legacy_pubkeys
+        if registration.target_index == registration.validator_index
+        and XMSSPubkey(registration.pq_data[:40]) not in legacy_pubkeys
     ]
 ```
 

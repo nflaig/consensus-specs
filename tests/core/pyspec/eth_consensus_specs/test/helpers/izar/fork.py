@@ -64,9 +64,28 @@ def register_validators(spec, state, indices=None, slot=0):
             spec.ValidatorPQRegistration(
                 validator_index=index,
                 pq_data=get_validator_pq_data(index),
+                target_index=index,
                 slot=slot,
             )
         )
+
+
+def register_consolidation(spec, state, source_index, target_index, slot=0):
+    """
+    Add a registration last written at ``slot`` of the consolidation of
+    ``source_index`` into ``target_index``, replacing the registration of
+    ``source_index`` if it has one.
+    """
+    registration = spec.ValidatorPQRegistration(
+        validator_index=source_index,
+        target_index=target_index,
+        slot=slot,
+    )
+    for position, existing in enumerate(state.validator_pq_registrations):
+        if existing.validator_index == source_index:
+            state.validator_pq_registrations[position] = registration
+            return
+    state.validator_pq_registrations.append(registration)
 
 
 def register_builders(spec, state, indices=None, slot=0):
@@ -176,8 +195,8 @@ def run_fork_test(post_spec, pre_state):
     epoch = post_spec.get_current_epoch(post_state)
     finalized_slot = post_spec.compute_start_slot_at_epoch(pre_state.finalized_checkpoint.epoch)
 
-    # A validator takes the keys it registered, if the registration is
-    # finalized and does not name a key derived from a BLS public key. Any
+    # A validator takes the keys it registered for itself, if the registration
+    # is finalized and does not name a key derived from a BLS public key. Any
     # other validator gets the keys derived from its BLS public key and is
     # exited.
     legacy_pubkeys = {get_legacy_keys(validator.pubkey)[0] for validator in pre_state.validators}
@@ -185,6 +204,7 @@ def run_fork_test(post_spec, pre_state):
         int(registration.validator_index): bytes(registration.pq_data)
         for registration in pre_state.validator_pq_registrations
         if registration.slot <= finalized_slot
+        and registration.target_index == registration.validator_index
         and bytes(registration.pq_data[:40]) not in legacy_pubkeys
     }
     assert len(post_state.validators) == len(pre_state.validators)

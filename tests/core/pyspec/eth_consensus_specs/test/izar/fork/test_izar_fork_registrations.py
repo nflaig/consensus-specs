@@ -12,6 +12,7 @@ from eth_consensus_specs.test.helpers.izar.fork import (
     get_validator_pq_data,
     IZAR_FORK_TEST_META_TAGS,
     register_builders,
+    register_consolidation,
     register_validators,
     run_fork_test,
 )
@@ -25,7 +26,9 @@ def register(spec, state, index, slot, pq_data=None):
     if pq_data is None:
         pq_data = get_validator_pq_data(index)
     state.validator_pq_registrations.append(
-        spec.ValidatorPQRegistration(validator_index=index, pq_data=pq_data, slot=slot)
+        spec.ValidatorPQRegistration(
+            validator_index=index, pq_data=pq_data, target_index=index, slot=slot
+        )
     )
 
 
@@ -58,6 +61,34 @@ def test_fork_exits_unregistered_validators(spec, phases, state):
                 epoch + post_spec.config.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY
             )
     assert all(int(index) % 2 == 0 for index in post_state.proposer_lookahead)
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@with_state
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_exits_validators_registered_for_consolidation(spec, phases, state):
+    """
+    A registration of a consolidation carries no keys. Its validator is exited
+    as unregistered and keeps its balance.
+    """
+    register_validators(spec, state)
+    register_builders(spec, state)
+    register_consolidation(spec, state, 1, 0)
+    pre_balances = list(state.balances)
+
+    post_spec = phases[IZAR]
+    post_state = yield from run_fork_test(post_spec, state)
+
+    epoch = post_state.fork.epoch
+    source = post_state.validators[1]
+    assert source.pubkey == get_legacy_keys(state.validators[1].pubkey)[0]
+    assert source.exit_epoch == epoch
+    assert source.withdrawable_epoch == (
+        epoch + post_spec.config.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY
+    )
+    assert post_state.validators[0].exit_epoch == spec.FAR_FUTURE_EPOCH
+    assert list(post_state.balances) == pre_balances
 
 
 @with_phases(phases=[HEZE], other_phases=[IZAR])
