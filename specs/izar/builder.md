@@ -28,8 +28,9 @@ each message at a new leaf.
 
 At the upgrade, each builder that registered an XMSS public key with a builder
 PQ registration request takes it in place of its BLS public key. A builder
-without a registration has its balance withdrawn at the upgrade. A new builder
-preregisters and then joins with a deposit instead, see
+without a registration is exited at the upgrade, and its balance is withdrawn
+`MIN_BUILDER_WITHDRAWABILITY_DELAY` epochs later. A new builder preregisters and
+then joins with a deposit instead, see
 [Becoming a builder](#becoming-a-builder).
 
 ## Becoming a builder
