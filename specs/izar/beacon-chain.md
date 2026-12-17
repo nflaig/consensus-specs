@@ -1924,14 +1924,22 @@ def process_proposer_slashing(state: BeaconState, proposer_slashing: ProposerSla
 *[Modified in Izar:EIP8205:EIP8530]*
 
 *Note*: A deposit request that names a BLS public key is ignored, and its amount
-is not credited, including one from the last payload before the upgrade, which
-is applied after it. Only deposits already pending at the upgrade can name a BLS
-public key, see `compute_pending_deposits`.
+is not credited. The last payload before the upgrade is the exception. Its
+requests are applied after the upgrade but were made before it, so they are
+treated like the deposits pending at the upgrade, see
+`compute_pending_deposits`: one that names a BLS public key is queued and
+refunded through the validator it creates, and one that names an XMSS public key
+is ignored.
 
 ```python
 def process_deposit_request(state: BeaconState, deposit_request: DepositRequest) -> None:
     # [New in Izar:EIP8530]
-    if is_legacy_pubkey(deposit_request.pubkey):
+    parent_bid = state.latest_execution_payload_bid
+    if compute_epoch_at_slot(parent_bid.slot) < IZAR_FORK_EPOCH:
+        # Parent was before the fork -- its deposits name BLS public keys
+        if not is_legacy_pubkey(deposit_request.pubkey):
+            return
+    elif is_legacy_pubkey(deposit_request.pubkey):
         return
     # [New in Izar:EIP8530]
     pubkey = compute_deposit_pubkey(deposit_request.pubkey, deposit_request.withdrawal_credentials)
