@@ -15,6 +15,7 @@
   - [New `get_builder_pq_registrations`](#new-get_builder_pq_registrations)
   - [New `get_upgrade_sweep_threshold`](#new-get_upgrade_sweep_threshold)
   - [New `compute_validators`](#new-compute_validators)
+  - [New `compute_upgrade_proposer_indices`](#new-compute_upgrade_proposer_indices)
   - [New `compute_builders`](#new-compute_builders)
   - [New `compute_pending_deposits`](#new-compute_pending_deposits)
   - [New `compute_builder_pending_withdrawals`](#new-compute_builder_pending_withdrawals)
@@ -330,6 +331,53 @@ def compute_validators(pre: heze.BeaconState) -> Validators:
     return validators
 ```
 
+### New `compute_upgrade_proposer_indices`
+
+*[New in Izar:EIP8530]*
+
+*Note*: The candidates are the validators that were active before the upgrade,
+which were known before the seed was. Sampling them and skipping those that the
+upgrade exits, instead of sampling the validators left active, keeps a validator
+that loses its registration shortly before the upgrade from changing the
+proposers of any slot but its own.
+
+```python
+def compute_upgrade_proposer_indices(
+    state: BeaconState, epoch: Epoch, candidates: Sequence[ValidatorIndex]
+) -> ProposerIndices:
+    """
+    Return the proposer indices for the given ``epoch``, each the first
+    validator sampled from ``candidates`` that is active and not slashed.
+    """
+    MAX_RANDOM_VALUE = 2**16 - 1
+    total = Uint64(len(candidates))
+    eligible = [
+        is_active_validator(state.validators[index], epoch) and not state.validators[index].slashed
+        for index in candidates
+    ]
+    assert any(eligible)
+    epoch_seed = get_seed(state, epoch, DOMAIN_BEACON_PROPOSER)
+    start_slot = compute_start_slot_at_epoch(epoch)
+    proposer_indices: list[ValidatorIndex] = []
+    for slot_offset in range(SLOTS_PER_EPOCH):
+        seed = sha256(epoch_seed + uint_to_bytes(start_slot + slot_offset))
+        i = Uint64(0)
+        while True:
+            offset = i % 16 * 2
+            if offset == 0:
+                random_bytes = sha256(seed + uint_to_bytes(i // 16))
+            next_index = compute_shuffled_index(i % total, total, seed)
+            candidate_index = candidates[next_index]
+            weight = state.validators[candidate_index].effective_balance * MAX_RANDOM_VALUE
+            random_value = bytes_to_uint64(random_bytes[offset : offset + 2])
+            threshold = MAX_EFFECTIVE_BALANCE_IZAR * random_value
+            if eligible[next_index] and weight >= threshold:
+                proposer_indices.append(candidate_index)
+                break
+            i += 1
+    return ProposerIndices(data=proposer_indices)
+```
+
 ### New `compute_builders`
 
 *[New in Izar:EIP8530]*
@@ -476,15 +524,21 @@ that of the upgraded type even for identical content. The upgrade cannot
 recompute it because the state stores only the commitment.
 
 *Note*: The proposers and the payload timeliness committees of the upgrade epoch
-and the next are drawn again from the upgraded state, since those drawn before
-the upgrade can include validators that it exits, which cannot sign. Each
-committee of the epoch before the upgrade keeps its first `PTC_SIZE_IZAR`
+and the next are drawn again, since those drawn before the upgrade can include
+validators that it exits, which cannot sign. The proposers are drawn with
+`compute_upgrade_proposer_indices` and the committees from the upgraded state.
+Each committee of the epoch before the upgrade keeps its first `PTC_SIZE_IZAR`
 members, which are the members that the Heze `compute_ptc` selects for the
 smaller committee, assuming `PTC_SIZE_IZAR <= PTC_SIZE`.
 
 ```python
 def upgrade_to_izar(pre: heze.BeaconState) -> BeaconState:
     epoch = heze.get_current_epoch(pre)
+    # [New in Izar:EIP8530]
+    proposer_candidates = [
+        heze.get_active_validator_indices(pre, Epoch(epoch + i))
+        for i in range(MIN_SEED_LOOKAHEAD + 1)
+    ]
     # [New in Izar:EIP8530]
     remove_unfinalized_pq_registrations(pre)
     # [New in Izar:EIP8530:EIP8561]
@@ -564,7 +618,9 @@ def upgrade_to_izar(pre: heze.BeaconState) -> BeaconState:
     # [New in Izar:EIP8530]
     lookahead: list[ValidatorIndex] = []
     for i in range(MIN_SEED_LOOKAHEAD + 1):
-        lookahead.extend(get_beacon_proposer_indices(post, Epoch(epoch + i)))
+        lookahead.extend(
+            compute_upgrade_proposer_indices(post, Epoch(epoch + i), proposer_candidates[i])
+        )
     post.proposer_lookahead = ProposerLookahead(data=lookahead)
 
     # [New in Izar:EIP8530]
