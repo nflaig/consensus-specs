@@ -247,9 +247,12 @@ public key. It is ignored, and its amount is not credited.
 
 All validator responsibilities remain unchanged other than those noted below.
 
-*Note*: The upgrade draws the proposers and payload timeliness committees of the
-upgrade epoch and the next again, so a validator learns its duties in those
-epochs from its head state processed through `upgrade_to_izar`, not from a state
+*Note*: A validator keeps the slots that it was drawn to propose in before the
+upgrade. The upgrade replaces the proposers and the members of the payload
+timeliness committees that it exits and reduces the committees to
+`PTC_SIZE_IZAR` members, and the attestation committees change with the active
+validators. A validator therefore learns its duties in the upgrade epoch and the
+next from its head state processed through `upgrade_to_izar`, not from a state
 before the upgrade.
 
 ### Block and sidecar proposal
@@ -259,7 +262,7 @@ before the upgrade.
 *[Modified in Izar:EIP8530]*
 
 *Note*: No proposer preferences are broadcast for the upgrade epoch, whose
-proposers are known only at its start. Its proposers build their own payloads or
+proposers are final only at its start. Its proposers build their own payloads or
 take bids sent to them directly.
 
 ```python
