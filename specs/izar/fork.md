@@ -17,8 +17,6 @@
   - [New `compute_validators`](#new-compute_validators)
   - [New `compute_builders`](#new-compute_builders)
   - [New `compute_pending_deposits`](#new-compute_pending_deposits)
-  - [New `compute_builder_pending_withdrawals`](#new-compute_builder_pending_withdrawals)
-  - [New `compute_builder_pending_payments`](#new-compute_builder_pending_payments)
 - [Fork to Izar](#fork-to-izar)
   - [Fork trigger](#fork-trigger)
   - [Upgrading the state](#upgrading-the-state)
@@ -355,6 +353,10 @@ def compute_validators(
 
 *[New in Izar:EIP8530]*
 
+*Note*: An unregistered builder exits with the delay of a builder exit request,
+not at once. Its bids up to the last slot before the upgrade are settled within
+that delay, so it still pays for them.
+
 ```python
 def compute_builders(pre: heze.BeaconState) -> Builders:
     """
@@ -373,7 +375,9 @@ def compute_builders(pre: heze.BeaconState) -> Builders:
             withdrawable_epoch = builder.withdrawable_epoch
         else:
             pubkey = compute_legacy_xmss_pubkey(builder.pubkey)
-            withdrawable_epoch = min(builder.withdrawable_epoch, epoch)
+            withdrawable_epoch = min(
+                builder.withdrawable_epoch, epoch + MIN_BUILDER_WITHDRAWABILITY_DELAY
+            )
         builders.append(
             Builder(
                 pubkey=pubkey,
@@ -425,58 +429,6 @@ def compute_pending_deposits(pre: heze.BeaconState, validators: Validators) -> P
             )
         )
     return pending_deposits
-```
-
-### New `compute_builder_pending_withdrawals`
-
-*[New in Izar:EIP8530]*
-
-```python
-def compute_builder_pending_withdrawals(
-    pre: heze.BeaconState,
-) -> BuilderPendingWithdrawals:
-    """
-    Return the builder pending withdrawals, with the pending payments of
-    unregistered builders that reached the quorum appended.
-    """
-    builder_pubkeys = [
-        registration.builder_pubkey for registration in get_builder_pq_registrations(pre)
-    ]
-    quorum = heze.get_builder_payment_quorum_threshold(pre)
-    withdrawals = pre.builder_pending_withdrawals.copy()
-    for payment in pre.builder_pending_payments:
-        if payment.withdrawal.amount == 0:
-            continue
-        builder = pre.builders[payment.withdrawal.builder_index]
-        if builder.pubkey not in builder_pubkeys and payment.weight >= quorum:
-            withdrawals.append(payment.withdrawal)
-    return withdrawals
-```
-
-### New `compute_builder_pending_payments`
-
-*[New in Izar:EIP8530]*
-
-```python
-def compute_builder_pending_payments(pre: heze.BeaconState) -> BuilderPendingPayments:
-    """
-    Return the builder pending payments, with those of unregistered builders
-    cleared.
-    """
-    builder_pubkeys = [
-        registration.builder_pubkey for registration in get_builder_pq_registrations(pre)
-    ]
-    payments = []
-    for payment in pre.builder_pending_payments:
-        if payment.withdrawal.amount == 0:
-            payments.append(payment)
-            continue
-        builder = pre.builders[payment.withdrawal.builder_index]
-        if builder.pubkey not in builder_pubkeys:
-            payments.append(BuilderPendingPayment.empty())
-        else:
-            payments.append(payment)
-    return BuilderPendingPayments(data=payments)
 ```
 
 ## Fork to Izar
@@ -562,10 +514,8 @@ def upgrade_to_izar(pre: heze.BeaconState) -> BeaconState:
         builders=compute_builders(pre),
         next_withdrawal_builder_index=pre.next_withdrawal_builder_index,
         execution_payload_availability=pre.execution_payload_availability,
-        # [Modified in Izar:EIP8530]
-        builder_pending_payments=compute_builder_pending_payments(pre),
-        # [Modified in Izar:EIP8530]
-        builder_pending_withdrawals=compute_builder_pending_withdrawals(pre),
+        builder_pending_payments=pre.builder_pending_payments,
+        builder_pending_withdrawals=pre.builder_pending_withdrawals,
         latest_execution_payload_bid=pre.latest_execution_payload_bid,
         payload_expected_withdrawals=pre.payload_expected_withdrawals,
         # [Modified in Izar]
