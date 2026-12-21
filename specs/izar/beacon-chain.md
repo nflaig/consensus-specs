@@ -3126,7 +3126,11 @@ def process_proposer_slashing(state: BeaconState, proposer_slashing: ProposerSla
 
 ###### Modified `process_attestation`
 
-*[Modified in Izar:EIP8390]*
+*[Modified in Izar:EIP8390:EIP8530]*
+
+*Note*: As on gossip, an attestation of an epoch before the upgrade is not
+valid. Its attesters signed it with BLS keys, and its committees include
+validators that the upgrade exits, which nobody can sign for.
 
 ```python
 def process_attestation(
@@ -3136,6 +3140,8 @@ def process_attestation(
 ) -> None:
     data = attestation.data
     assert data.target.epoch in (get_previous_epoch(state), get_current_epoch(state))
+    # [New in Izar:EIP8530]
+    assert data.target.epoch >= IZAR_FORK_EPOCH
     assert data.target.epoch == compute_epoch_at_slot(data.slot)
     assert data.slot + MIN_ATTESTATION_INCLUSION_DELAY <= state.slot
 
@@ -3220,6 +3226,7 @@ def process_attestation(
  ) -> None:
      data = attestation.data
      assert data.target.epoch in (get_previous_epoch(state), get_current_epoch(state))
++    assert data.target.epoch >= IZAR_FORK_EPOCH
      assert data.target.epoch == compute_epoch_at_slot(data.slot)
      assert data.slot + MIN_ATTESTATION_INCLUSION_DELAY <= state.slot
 
