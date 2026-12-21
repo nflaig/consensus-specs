@@ -26,6 +26,8 @@
   - [New containers](#new-containers)
     - [`AttestingSet`](#attestingset)
 - [Helpers](#helpers)
+  - [Misc](#misc-1)
+    - [New `compute_slot_attesters`](#new-compute_slot_attesters)
   - [Predicates](#predicates)
     - [Modified `is_valid_indexed_attestation`](#modified-is_valid_indexed_attestation)
   - [Beacon state accessors](#beacon-state-accessors)
@@ -38,6 +40,7 @@
     - [New `get_total_core_balance`](#new-get_total_core_balance)
     - [New `get_core_target_balance`](#new-get_core_target_balance)
     - [Modified `get_beacon_proposer_indices`](#modified-get_beacon_proposer_indices)
+    - [Modified `get_beacon_committee`](#modified-get_beacon_committee)
     - [New `get_core_entry_churn_limit`](#new-get_core_entry_churn_limit)
     - [New `get_core_rank`](#new-get_core_rank)
     - [New `get_attestation_signature_count`](#new-get_attestation_signature_count)
@@ -152,9 +155,10 @@ class AttestingSets(Vector[AttestingSet]):
 
 *[New in PQ:EIP8558]*
 
-| Name           | Value                      |
-| -------------- | -------------------------- |
-| `DOMAIN_ORBIT` | `DomainType("0x12000000")` |
+| Name                   | Value                      |
+| ---------------------- | -------------------------- |
+| `DOMAIN_ORBIT`         | `DomainType("0x12000000")` |
+| `DOMAIN_ATTESTER_BAND` | `DomainType("0x13000000")` |
 
 ## Presets
 
@@ -438,6 +442,29 @@ class AttestingSet(Container):
 ```
 
 ## Helpers
+
+### Misc
+
+#### New `compute_slot_attesters`
+
+*[New in PQ:EIP8558]*
+
+```python
+def compute_slot_attesters(
+    indices: Sequence[ValidatorIndex], seed: Bytes32, position: Uint64
+) -> Sequence[ValidatorIndex]:
+    """
+    Return the members of ``indices`` that attest in the slot at ``position``
+    of the epoch, one from each band of ``SLOTS_PER_EPOCH`` consecutive members.
+    """
+    attesters: list[ValidatorIndex] = []
+    for start in range(0, len(indices), SLOTS_PER_EPOCH):
+        band_seed = sha256(seed + uint_to_bytes(Uint64(start // SLOTS_PER_EPOCH)))
+        offset = compute_shuffled_index(position, Uint64(SLOTS_PER_EPOCH), band_seed)
+        if start + offset < len(indices):
+            attesters.append(indices[start + offset])
+    return attesters
+```
 
 ### Predicates
 
@@ -725,6 +752,66 @@ def get_beacon_proposer_indices(state: BeaconState, epoch: Epoch) -> ProposerInd
 +    indices = get_attesting_candidates(state, epoch)
      seed = get_seed(state, epoch, DOMAIN_BEACON_PROPOSER)
      return compute_proposer_indices(state, epoch, seed, indices)
+```
+
+</details>
+
+#### Modified `get_beacon_committee`
+
+*[Modified in PQ:EIP8558]*
+
+```python
+def get_beacon_committee(
+    state: BeaconState, slot: Slot, index: CommitteeIndex
+) -> Sequence[ValidatorIndex]:
+    """
+    Return the beacon committee at ``slot`` for ``index``.
+    """
+    epoch = compute_epoch_at_slot(slot)
+    # [New in PQ:EIP8558]
+    attesting_set = get_attesting_set(state, epoch)
+    # [Modified in PQ:EIP8558]
+    attesters = compute_slot_attesters(
+        list(attesting_set.core) + list(attesting_set.orbit),
+        get_seed(state, epoch, DOMAIN_ATTESTER_BAND),
+        Uint64(slot % SLOTS_PER_EPOCH),
+    )
+    return compute_committee(
+        indices=attesters,
+        seed=sha256(get_seed(state, epoch, DOMAIN_BEACON_ATTESTER) + uint_to_bytes(Slot(slot))),
+        index=index,
+        count=get_committee_count_per_slot(state, epoch),
+    )
+```
+
+<details>
+<summary>Diff from Phase0</summary>
+
+```diff
+ def get_beacon_committee(
+     state: BeaconState, slot: Slot, index: CommitteeIndex
+ ) -> Sequence[ValidatorIndex]:
+     """
+     Return the beacon committee at ``slot`` for ``index``.
+     """
+     epoch = compute_epoch_at_slot(slot)
+-    committees_per_slot = get_committee_count_per_slot(state, epoch)
++    attesting_set = get_attesting_set(state, epoch)
++    attesters = compute_slot_attesters(
++        list(attesting_set.core) + list(attesting_set.orbit),
++        get_seed(state, epoch, DOMAIN_ATTESTER_BAND),
++        Uint64(slot % SLOTS_PER_EPOCH),
++    )
+     return compute_committee(
+-        indices=get_active_validator_indices(state, epoch),
+-        seed=get_seed(state, epoch, DOMAIN_BEACON_ATTESTER),
+-        index=Uint64(slot % SLOTS_PER_EPOCH) * committees_per_slot + index,
+-        count=committees_per_slot * Uint64(SLOTS_PER_EPOCH),
++        indices=attesters,
++        seed=sha256(get_seed(state, epoch, DOMAIN_BEACON_ATTESTER) + uint_to_bytes(Slot(slot))),
++        index=index,
++        count=get_committee_count_per_slot(state, epoch),
+     )
 ```
 
 </details>

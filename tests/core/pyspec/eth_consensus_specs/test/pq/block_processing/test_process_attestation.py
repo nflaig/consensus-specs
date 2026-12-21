@@ -107,6 +107,31 @@ def prepare_attestation_within_committee(spec, state):
     return attestation, attesters, signatures
 
 
+def move_committee_member_to_orbit(spec, state, slot, candidates):
+    """
+    Move the fewest validators from the end of the core to the orbit for one of
+    them to attest in committee 0 of ``slot``, scaling the orbit's candidates
+    so that its rewards are multiplied by ``candidates``. Return that orbit
+    validator and a core member of the committee.
+    """
+    epoch = spec.compute_epoch_at_slot(slot)
+    core = list(spec.get_attesting_set(state, epoch).core)
+    for count in range(1, len(core)):
+        orbit = sorted(core[-count:])
+        state.attesting_sets[epoch % spec.ATTESTING_SET_EPOCHS] = spec.AttestingSet(
+            epoch=epoch,
+            core=spec.AttestingSetIndices(data=core[:-count]),
+            orbit=spec.AttestingSetIndices(data=orbit),
+            orbit_candidate_count=spec.Uint64(candidates * count),
+        )
+        committee = spec.get_beacon_committee(state, slot, spec.CommitteeIndex(0))
+        orbit_members = [index for index in committee if index in orbit]
+        core_members = [index for index in committee if index not in orbit]
+        if orbit_members and core_members:
+            return orbit_members[0], core_members[0]
+    raise AssertionError("no committee 0 with members of both the core and the orbit")
+
+
 def give_legacy_key(spec, state, validator_index):
     state.validators[validator_index].pubkey = spec.compute_legacy_xmss_pubkey(
         pubkeys[validator_index]
@@ -252,21 +277,8 @@ def test_proposer_reward_scales_orbit_attester(spec, state):
     """
     next_slot(spec, state)
     slot = state.slot
-    epoch = spec.get_current_epoch(state)
-    committee = spec.get_beacon_committee(state, slot, spec.CommitteeIndex(0))
-    core_attester, orbit_attester = committee[0], committee[1]
-    # The same validators attest, so the committees do not change
-    attesting_set = spec.get_attesting_set(state, epoch)
     candidates = 7
-    state.attesting_sets[epoch % spec.ATTESTING_SET_EPOCHS] = spec.AttestingSet(
-        epoch=epoch,
-        core=spec.AttestingSetIndices(
-            data=[index for index in attesting_set.core if index != orbit_attester]
-        ),
-        orbit=spec.AttestingSetIndices(data=[orbit_attester]),
-        orbit_candidate_count=spec.Uint64(candidates),
-    )
-    assert spec.get_beacon_committee(state, slot, spec.CommitteeIndex(0)) == committee
+    orbit_attester, core_attester = move_committee_member_to_orbit(spec, state, slot, candidates)
     attestation, _ = build_attestation(spec, state, slot, [core_attester, orbit_attester])
     next_slots(spec, state, spec.MIN_ATTESTATION_INCLUSION_DELAY)
     flags = spec.get_attestation_participation_flag_indices(
@@ -333,20 +345,8 @@ def test_proposer_reward_scales_previous_epoch_orbit_attester(spec, state):
     next_slots(spec, state, spec.SLOTS_PER_EPOCH - 1)
     slot = state.slot
     epoch = spec.get_current_epoch(state)
-    committee = spec.get_beacon_committee(state, slot, spec.CommitteeIndex(0))
-    core_attester, orbit_attester = committee[0], committee[1]
-    # The same validators attest, so the committees do not change
-    attesting_set = spec.get_attesting_set(state, epoch)
     candidates = 7
-    state.attesting_sets[epoch % spec.ATTESTING_SET_EPOCHS] = spec.AttestingSet(
-        epoch=epoch,
-        core=spec.AttestingSetIndices(
-            data=[index for index in attesting_set.core if index != orbit_attester]
-        ),
-        orbit=spec.AttestingSetIndices(data=[orbit_attester]),
-        orbit_candidate_count=spec.Uint64(candidates),
-    )
-    assert spec.get_beacon_committee(state, slot, spec.CommitteeIndex(0)) == committee
+    orbit_attester, core_attester = move_committee_member_to_orbit(spec, state, slot, candidates)
     attestation, _ = build_attestation(spec, state, slot, [core_attester, orbit_attester])
     next_slots(spec, state, spec.MIN_ATTESTATION_INCLUSION_DELAY)
     assert spec.get_previous_epoch(state) == epoch
