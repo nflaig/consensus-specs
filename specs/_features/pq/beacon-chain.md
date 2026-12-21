@@ -431,7 +431,8 @@ class IndexedAttestation(ProgressiveContainer):
 
 *Note*: `core` is in core rank order, best first, as of the last update that
 ranked it. `orbit` is sorted by validator index. `orbit_candidate_count` is the
-number of candidates the orbit was drawn from.
+number of candidates the orbit was drawn from. `get_beacon_committee` deals the
+core to slots in this stored order, so the order is part of consensus.
 
 ```python
 class AttestingSet(Container):
@@ -455,7 +456,8 @@ def compute_slot_attesters(
 ) -> Sequence[ValidatorIndex]:
     """
     Return the members of ``indices`` that attest in the slot at ``position``
-    of the epoch, one from each band of ``SLOTS_PER_EPOCH`` consecutive members.
+    of the epoch: one from each full band of ``SLOTS_PER_EPOCH`` consecutive
+    members, and at most one from a partial last band.
     """
     attesters: list[ValidatorIndex] = []
     for start in range(0, len(indices), SLOTS_PER_EPOCH):
@@ -768,6 +770,9 @@ def get_beacon_committee(
     Return the beacon committee at ``slot`` for ``index``.
     """
     epoch = compute_epoch_at_slot(slot)
+    committees_per_slot = get_committee_count_per_slot(state, epoch)
+    # [New in PQ:EIP8558]
+    assert index < committees_per_slot
     # [New in PQ:EIP8558]
     attesting_set = get_attesting_set(state, epoch)
     # [Modified in PQ:EIP8558]
@@ -780,7 +785,7 @@ def get_beacon_committee(
         indices=attesters,
         seed=sha256(get_seed(state, epoch, DOMAIN_BEACON_ATTESTER) + uint_to_bytes(Slot(slot))),
         index=index,
-        count=get_committee_count_per_slot(state, epoch),
+        count=committees_per_slot,
     )
 ```
 
@@ -795,7 +800,8 @@ def get_beacon_committee(
      Return the beacon committee at ``slot`` for ``index``.
      """
      epoch = compute_epoch_at_slot(slot)
--    committees_per_slot = get_committee_count_per_slot(state, epoch)
+     committees_per_slot = get_committee_count_per_slot(state, epoch)
++    assert index < committees_per_slot
 +    attesting_set = get_attesting_set(state, epoch)
 +    attesters = compute_slot_attesters(
 +        list(attesting_set.core) + list(attesting_set.orbit),
@@ -810,7 +816,7 @@ def get_beacon_committee(
 +        indices=attesters,
 +        seed=sha256(get_seed(state, epoch, DOMAIN_BEACON_ATTESTER) + uint_to_bytes(Slot(slot))),
 +        index=index,
-+        count=get_committee_count_per_slot(state, epoch),
++        count=committees_per_slot,
      )
 ```
 

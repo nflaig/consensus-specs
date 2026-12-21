@@ -113,6 +113,10 @@ def move_committee_member_to_orbit(spec, state, slot, candidates):
     them to attest in committee 0 of ``slot``, scaling the orbit's candidates
     so that its rewards are multiplied by ``candidates``. Return that orbit
     validator and a core member of the committee.
+
+    The candidate count is artificial: an orbit below ``ORBIT_SIZE`` holds
+    every candidate, so its multiplier is one. Only the ratio, which
+    ``get_attester_base_reward`` reads, matters here.
     """
     epoch = spec.compute_epoch_at_slot(slot)
     core = list(spec.get_attesting_set(state, epoch).core)

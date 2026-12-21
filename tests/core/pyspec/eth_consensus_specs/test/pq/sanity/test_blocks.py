@@ -8,6 +8,7 @@ from eth_consensus_specs.test.context import (
     spec_configured_state_test,
     spec_state_test,
     spec_test,
+    with_config_overrides,
     with_custom_state,
     with_matching_spec_config,
     with_phases,
@@ -434,3 +435,51 @@ def test_invalid_attester_slashing_signatures_one_over_limit(spec, state):
     yield "pre", state
     yield "blocks", [signed_block]
     yield "post", None
+
+
+def uneven_validator_set(spec):
+    """
+    72 validators, so that a core of 61 and an orbit of 6 leave slots of 8
+    and 9 members with two committees each on the minimal preset.
+    """
+    return [spec.MAX_EFFECTIVE_BALANCE] * 72
+
+
+@with_phases([PQ])
+@with_presets([MINIMAL], reason="needs two committees per slot")
+@spec_test
+@with_config_overrides({"CORE_SIZE": 61, "ORBIT_SIZE": 6})
+@with_custom_state(balances_fn=uneven_validator_set, threshold_fn=default_activation_threshold)
+@single_phase
+@with_matching_spec_config()
+@never_bls
+def test_full_attestations_uneven_slots(spec, state):
+    """
+    Blocks with full attestations over two epochs, with a core and an orbit
+    whose sizes, and their sum, are not multiples of ``SLOTS_PER_EPOCH``, a
+    core in rank order rather than index order and orbit indices among the
+    core's: slots of 8 and 9 members, two committees each, so attestations
+    cross committee boundaries that move from slot to slot.
+    """
+    epoch = spec.get_current_epoch(state)
+    attesting_set = spec.get_attesting_set(state, epoch)
+    core, orbit = list(attesting_set.core), list(attesting_set.orbit)
+    assert (len(core) % spec.SLOTS_PER_EPOCH, len(orbit) % spec.SLOTS_PER_EPOCH) == (5, 6)
+    assert core != sorted(core)
+    assert min(orbit) < max(core)
+    assert spec.get_committee_count_per_slot(state, epoch) == 2
+
+    yield "pre", state
+    blocks = []
+    for _ in range(2):
+        blocks += next_epoch_with_attestations(
+            spec, state, fill_cur_epoch=True, fill_prev_epoch=False
+        )
+    yield "blocks", blocks
+    yield "post", state
+
+    # Every member of the previous epoch's attesting set got its flags
+    previous_epoch = spec.get_previous_epoch(state)
+    members = spec.get_active_validator_indices(state, previous_epoch)
+    assert len(members) % spec.SLOTS_PER_EPOCH != 0
+    assert all(state.previous_epoch_participation[index] != 0 for index in members)

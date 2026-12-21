@@ -1,5 +1,6 @@
 from eth_consensus_specs.test.context import (
     always_bls,
+    dump_skipping_message,
     spec_state_test,
     with_electra_and_later,
     with_presets,
@@ -13,6 +14,7 @@ from eth_consensus_specs.test.helpers.attestations import (
     sign_attestation,
 )
 from eth_consensus_specs.test.helpers.constants import MINIMAL
+from eth_consensus_specs.test.helpers.forks import is_post_pq
 from eth_consensus_specs.test.helpers.state import (
     next_slots,
 )
@@ -25,6 +27,12 @@ def test_invalid_attestation_data_index_not_zero(spec, state):
     EIP-7549 test
     """
     committee_index = 1
+    # From PQ, a slot's committees are its own: an index past its last one no
+    # longer reads into the next slot's committees
+    if is_post_pq(spec) and committee_index >= spec.get_committee_count_per_slot(
+        state, spec.get_current_epoch(state)
+    ):
+        dump_skipping_message("pq: needs two committees per slot")
     attestation = get_valid_attestation(spec, state, index=committee_index)
     next_slots(spec, state, spec.MIN_ATTESTATION_INCLUSION_DELAY)
 

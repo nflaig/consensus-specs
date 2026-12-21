@@ -73,9 +73,13 @@ def prepare_orbit_single_attestations(spec, state):
         epoch=epoch,
         core=spec.AttestingSetIndices(data=core[: len(core) // 2]),
         orbit=spec.AttestingSetIndices(data=orbit),
-        orbit_candidate_count=spec.Uint64(7),
+        # An orbit drawn from just these candidates, as for an orbit below
+        # ``ORBIT_SIZE``
+        orbit_candidate_count=spec.Uint64(len(orbit)),
     )
-    for slot in range(state.slot, spec.compute_start_slot_at_epoch(epoch + 1)):
+    # Not the epoch's last slot: its attestations' block would rotate the
+    # participation that the tests read
+    for slot in range(state.slot, spec.compute_start_slot_at_epoch(epoch + 1) - 1):
         members = spec.get_beacon_committee(state, spec.Slot(slot), spec.CommitteeIndex(0))
         in_orbit = [index in orbit for index in members]
         if sum(in_orbit) >= 2 and not all(in_orbit):
@@ -398,8 +402,14 @@ def test_block_attestations_stop_at_orbit_limit(spec, state):
     limit = sum(in_orbit) - 1
     skipped = max(i for i, member in enumerate(in_orbit) if member)
 
+    # The orbit's single attestations first, so that the core's follow the
+    # skipped one; the bits follow committee order either way
+    singles = sorted(committee, key=lambda single: single.attester_index not in orbit)
+    assert singles[limit].attester_index == committee[skipped].attester_index
+    assert singles[-1].attester_index not in orbit
+
     with orbit_limit(spec, limit):
-        attestations = spec.compute_block_attestations(state, committee, [])
+        attestations = spec.compute_block_attestations(state, singles, [])
 
         assert len(attestations) == 1
         assert bits(attestations[0].aggregation_bits) == [
