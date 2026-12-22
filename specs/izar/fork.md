@@ -15,6 +15,8 @@
   - [New `get_builder_pq_registrations`](#new-get_builder_pq_registrations)
   - [New `get_upgrade_sweep_threshold`](#new-get_upgrade_sweep_threshold)
   - [New `compute_validators`](#new-compute_validators)
+  - [New `compute_upgrade_proposer_index`](#new-compute_upgrade_proposer_index)
+  - [New `compute_upgrade_ptc`](#new-compute_upgrade_ptc)
   - [New `compute_builders`](#new-compute_builders)
   - [New `compute_pending_deposits`](#new-compute_pending_deposits)
   - [New `compute_builder_pending_withdrawals`](#new-compute_builder_pending_withdrawals)
@@ -351,6 +353,65 @@ def compute_validators(
     return validators
 ```
 
+### New `compute_upgrade_proposer_index`
+
+*[New in Izar:EIP8530]*
+
+*Note*: A proposer that the upgrade exits is replaced by the next validator that
+the draw before the upgrade would have selected and that is left active. The
+candidates and the effective balances are those from before the upgrade, so the
+replacement does not depend on what the upgrade changes for other validators.
+
+```python
+def compute_upgrade_proposer_index(
+    state: BeaconState,
+    slot: Slot,
+    candidates: Sequence[ValidatorIndex],
+    effective_balances: Sequence[Gwei],
+) -> ValidatorIndex:
+    """
+    Return the first validator sampled from ``candidates`` by
+    ``effective_balances`` for the proposer of ``slot`` that is active.
+    """
+    MAX_RANDOM_VALUE = 2**16 - 1
+    epoch = compute_epoch_at_slot(slot)
+    total = Uint64(len(candidates))
+    assert any(is_active_validator(state.validators[index], epoch) for index in candidates)
+    seed = sha256(get_seed(state, epoch, DOMAIN_BEACON_PROPOSER) + uint_to_bytes(slot))
+    i = Uint64(0)
+    while True:
+        offset = i % 16 * 2
+        if offset == 0:
+            random_bytes = sha256(seed + uint_to_bytes(i // 16))
+        candidate_index = candidates[compute_shuffled_index(i % total, total, seed)]
+        weight = effective_balances[candidate_index] * MAX_RANDOM_VALUE
+        random_value = bytes_to_uint64(random_bytes[offset : offset + 2])
+        threshold = MAX_EFFECTIVE_BALANCE_ELECTRA * random_value
+        if weight >= threshold and is_active_validator(state.validators[candidate_index], epoch):
+            return candidate_index
+        i += 1
+```
+
+### New `compute_upgrade_ptc`
+
+*[New in Izar:EIP8530]*
+
+```python
+def compute_upgrade_ptc(
+    state: BeaconState, slot: Slot, pre_ptc: Sequence[ValidatorIndex]
+) -> PayloadTimelinessCommittee:
+    """
+    Return the first ``PTC_SIZE_IZAR`` members of ``pre_ptc``, the committee
+    drawn for ``slot`` before the upgrade, that are active.
+    """
+    epoch = compute_epoch_at_slot(slot)
+    members = [index for index in pre_ptc if is_active_validator(state.validators[index], epoch)]
+    if len(members) < PTC_SIZE_IZAR:
+        # The seats that are left are drawn from the upgraded state
+        members.extend(compute_ptc(state, slot))
+    return PayloadTimelinessCommittee(data=members[:PTC_SIZE_IZAR])
+```
+
 ### New `compute_builders`
 
 *[New in Izar:EIP8530]*
@@ -497,15 +558,29 @@ that of the upgraded type even for identical content. The upgrade cannot
 recompute it because the state stores only the commitment.
 
 *Note*: The proposers and the payload timeliness committees of the upgrade epoch
-and the next are drawn again from the upgraded state, since those drawn before
-the upgrade can include validators that it exits, which cannot sign. Each
-committee of the epoch before the upgrade keeps its first `PTC_SIZE_IZAR`
-members, which are the members that the Heze `compute_ptc` selects for the
-smaller committee, assuming `PTC_SIZE_IZAR <= PTC_SIZE`.
+and the next were drawn before the upgrade and can include validators that it
+exits, which cannot sign. Only those are replaced, see
+`compute_upgrade_proposer_index` and `compute_upgrade_ptc`. Drawing all of them
+again from the upgraded state would let a validator that loses its registration
+shortly before the upgrade, when the seeds are known, change every one of them.
+Each committee keeps the first `PTC_SIZE_IZAR` of its members that are left,
+which for the epoch before the upgrade are the members that the Heze
+`compute_ptc` selects for the smaller committee, assuming
+`PTC_SIZE_IZAR <= PTC_SIZE`.
 
 ```python
 def upgrade_to_izar(pre: heze.BeaconState) -> BeaconState:
     epoch = heze.get_current_epoch(pre)
+    # [New in Izar:EIP8530]
+    proposer_candidates = [
+        [
+            index
+            for index in heze.get_active_validator_indices(pre, Epoch(epoch + i))
+            if not pre.validators[index].slashed
+        ]
+        for i in range(MIN_SEED_LOOKAHEAD + 1)
+    ]
+    effective_balances = [validator.effective_balance for validator in pre.validators]
     # [New in Izar:EIP8530]
     remove_unfinalized_pq_registrations(pre)
     # [New in Izar:EIP8148:EIP8530:EIP8561]
@@ -556,8 +631,7 @@ def upgrade_to_izar(pre: heze.BeaconState) -> BeaconState:
         pending_deposits=compute_pending_deposits(pre, validators),
         pending_partial_withdrawals=pre.pending_partial_withdrawals,
         pending_consolidations=pre.pending_consolidations,
-        # [Modified in Izar:EIP8530]
-        proposer_lookahead=ProposerLookahead(),
+        proposer_lookahead=pre.proposer_lookahead,
         # [Modified in Izar:EIP8530]
         builders=compute_builders(pre),
         next_withdrawal_builder_index=pre.next_withdrawal_builder_index,
@@ -583,15 +657,17 @@ def upgrade_to_izar(pre: heze.BeaconState) -> BeaconState:
     )
 
     # [New in Izar:EIP8530]
-    lookahead: list[ValidatorIndex] = []
-    for i in range(MIN_SEED_LOOKAHEAD + 1):
-        lookahead.extend(get_beacon_proposer_indices(post, Epoch(epoch + i)))
-    post.proposer_lookahead = ProposerLookahead(data=lookahead)
-
+    start_slot = compute_start_slot_at_epoch(epoch)
+    for i, proposer_index in enumerate(pre.proposer_lookahead):
+        slot = Slot(start_slot + i)
+        if not is_active_validator(post.validators[proposer_index], compute_epoch_at_slot(slot)):
+            post.proposer_lookahead[i] = compute_upgrade_proposer_index(
+                post, slot, proposer_candidates[i // SLOTS_PER_EPOCH], effective_balances
+            )
     # [New in Izar:EIP8530]
     for offset in range(SLOTS_PER_EPOCH, len(post.ptc_window)):
-        slot = Slot(compute_start_slot_at_epoch(epoch) + offset - SLOTS_PER_EPOCH)
-        post.ptc_window[offset] = compute_ptc(post, slot)
+        slot = Slot(start_slot + offset - SLOTS_PER_EPOCH)
+        post.ptc_window[offset] = compute_upgrade_ptc(post, slot, pre.ptc_window[offset])
 
     return post
 ```
