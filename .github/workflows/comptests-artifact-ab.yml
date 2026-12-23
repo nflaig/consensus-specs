@@ -1,0 +1,140 @@
+name: Comptests artifact A/B
+
+# Throwaway test, not for merging: compares how the package job gets its
+# intermediate artifacts today (one directory of small files per job) with one
+# archive per job, on the compliance tests of a past release.
+
+on:
+  push:
+    branches: [comptests-artifact-ab]
+
+permissions:
+  contents: read
+
+env:
+  TARBALL_URL: https://github.com/ethereum/consensus-specs/releases/download/v1.7.1/comptests.tar.gz
+  TARBALL_SHA256: 991aebc5c85fef2bbd77f755710445ece8315f6f39ed0d56828560c72b852072
+
+jobs:
+  make:
+    name: make (${{ matrix.fork }}, ${{ matrix.slice_index }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fork: [altair, bellatrix, capella, deneb, electra, fulu, gloas]
+        slice_index: [0, 1, 2, 3]
+    env:
+      NAME: small-minimal-${{ matrix.fork }}-${{ matrix.slice_index }}
+    steps:
+      - name: Fetch the released compliance tests of the fork
+        run: |
+          curl --fail --silent --show-error --location --output comptests.tar.gz "$TARBALL_URL"
+          echo "$TARBALL_SHA256  comptests.tar.gz" | sha256sum --check
+          tar --extract --gzip --file=comptests.tar.gz tests/minimal/${{ matrix.fork }}
+          rm comptests.tar.gz
+
+      - name: Keep one slice
+        run: |
+          python3 - <<'PY'
+          import os
+          import zlib
+
+          fork, slice_index = "${{ matrix.fork }}", ${{ matrix.slice_index }}
+          kept = 0
+          for dirpath, _, filenames in os.walk(os.path.join("tests", "minimal", fork)):
+              if not filenames:
+                  continue
+              rel = os.path.relpath(dirpath, "tests")
+              case = os.sep.join(rel.split(os.sep)[:6])
+              if zlib.crc32(case.encode()) % 4 != slice_index:
+                  continue
+              os.makedirs(os.path.join("slice", rel), exist_ok=True)
+              for filename in filenames:
+                  os.rename(os.path.join(dirpath, filename), os.path.join("slice", rel, filename))
+                  kept += 1
+          print("files in slice:", kept)
+          PY
+
+      - name: Upload the slice as a directory (current format)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: old-${{ env.NAME }}
+          path: slice
+
+      - name: Archive the slice
+        run: tar --create --gzip --mode='u=rwX,go=rX' --file="new-$NAME.tar.gz" --directory=slice .
+
+      - name: Upload the slice as one file (proposed format)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: new-${{ env.NAME }}.tar.gz
+          archive: false
+
+  old:
+    name: old (${{ matrix.run }})
+    needs: make
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - name: Fetch the files the tarball takes from the repository
+        run: |
+          curl --fail --silent --show-error --location --output release.tar.gz "$TARBALL_URL"
+          tar --extract --gzip --file=release.tar.gz tests/core tests/formats tests/generators
+          rm release.tar.gz
+
+      - name: Download intermediate artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: old-small-*
+          path: tests
+          merge-multiple: true
+
+      - name: Package and compare with the release
+        run: |
+          echo "files: $(find tests/minimal -type f | wc -l)"
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='@0' --format=gnu \
+              --use-compress-program='gzip --no-name' --create --file=comptests.tar.gz tests
+          echo "$TARBALL_SHA256  comptests.tar.gz" | sha256sum --check
+
+  new:
+    name: new (${{ matrix.run }})
+    needs: make
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - name: Fetch the files the tarball takes from the repository
+        run: |
+          curl --fail --silent --show-error --location --output release.tar.gz "$TARBALL_URL"
+          tar --extract --gzip --file=release.tar.gz tests/core tests/formats tests/generators
+          rm release.tar.gz
+
+      - name: Download intermediate artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: new-small-*
+          path: tests
+          merge-multiple: true
+
+      - name: Extract archived artifacts
+        run: |
+          shopt -s nullglob
+          for archive in tests/new-small-*.tar.gz; do
+            tar --extract --gzip --file="$archive" --directory=tests
+            rm "$archive"
+          done
+
+      - name: Package and compare with the release
+        run: |
+          echo "files: $(find tests/minimal -type f | wc -l)"
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='@0' --format=gnu \
+              --use-compress-program='gzip --no-name' --create --file=comptests.tar.gz tests
+          echo "$TARBALL_SHA256  comptests.tar.gz" | sha256sum --check
