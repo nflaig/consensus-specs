@@ -110,7 +110,7 @@ def upgrade_to_heze(pre: gloas.BeaconState) -> BeaconState:
         builder_pq_registrations=BuilderPQRegistrations(),
         # [New in Heze:EIP8483]
         previous_validator_pq_registrations=PreviousValidatorPQRegistrations(
-            period_start_slot=Slot(0), registrations=ValidatorPQRegistrations()
+            period_start_slot=GENESIS_SLOT, registrations=ValidatorPQRegistrations()
         ),
     )
 

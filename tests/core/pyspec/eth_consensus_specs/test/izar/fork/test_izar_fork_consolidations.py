@@ -281,7 +281,7 @@ def test_fork_pq_consolidation_ignores_target_reregistered_after_finality(spec, 
 @spec_test
 @with_custom_state(default_balances_electra, default_activation_threshold)
 @with_meta_tags(IZAR_FORK_TEST_META_TAGS)
-def test_fork_pq_consolidation_keeps_target_reregistered_after_cutoff_slot(spec, phases, state):
+def test_fork_pq_consolidation_allows_target_reregistered_after_cutoff_slot(spec, phases, state):
     source, target = 0, 1
     balance = 1024 * spec.EFFECTIVE_BALANCE_INCREMENT
     register_xmss_pubkeys(spec, state)

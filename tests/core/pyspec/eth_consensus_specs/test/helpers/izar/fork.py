@@ -28,16 +28,18 @@ def quorum_of(post_spec, pre_state):
     )
 
 
-def get_cutoff_validator_pq_registrations(post_spec, pre_state):
+def get_eligible_validator_pq_registrations(post_spec, pre_state):
     """
     The validator PQ registrations that the upgrade uses: each registration as
     it was at the cutoff slot, the first slot of the registration period that
     contains the last epoch before the upgrade, if it was written at or before
     the finalized slot.
     """
-    last_epoch = max(int(post_spec.compute_epoch_at_slot(pre_state.slot)), 1) - 1
-    period = int(post_spec.config.EPOCHS_PER_PQ_REGISTRATION_PERIOD)
-    cutoff_slot = (last_epoch - last_epoch % period) * int(post_spec.SLOTS_PER_EPOCH)
+    previous_epoch = max(int(post_spec.compute_epoch_at_slot(pre_state.slot)), 1) - 1
+    epochs_per_period = int(post_spec.config.EPOCHS_PER_PQ_REGISTRATION_PERIOD)
+    cutoff_slot = (previous_epoch - previous_epoch % epochs_per_period) * int(
+        post_spec.SLOTS_PER_EPOCH
+    )
     finalized_slot = post_spec.compute_start_slot_at_epoch(pre_state.finalized_checkpoint.epoch)
 
     previous = {}
@@ -154,7 +156,7 @@ def run_fork_test(post_spec, pre_state):
     # A validator with a finalized registration for itself as of the cutoff
     # slot takes the keys it registered. Any other validator is a legacy
     # validator: it takes keys derived from its BLS public key and is exited.
-    cutoff_registrations = get_cutoff_validator_pq_registrations(post_spec, pre_state)
+    cutoff_registrations = get_eligible_validator_pq_registrations(post_spec, pre_state)
     registrations = {
         int(registration.validator_index): registration
         for registration in cutoff_registrations
@@ -209,10 +211,10 @@ def run_fork_test(post_spec, pre_state):
 
     # Pending consolidations, then the finalized consolidations via
     # registration as of the cutoff slot of sources that have not initiated an
-    # exit, move as much of
-    # the source's unlocked balance as fits below the target's maximum
-    # effective balance, if the source is activated and not slashed and the
-    # target is registered and not exiting. No pending consolidation survives.
+    # exit, move as much of the source's unlocked balance as fits below the
+    # target's maximum effective balance, if the source is activated and not
+    # slashed and the target is registered and not exiting. No pending
+    # consolidation survives.
     consolidations = [
         (int(consolidation.source_index), int(consolidation.target_index))
         for consolidation in pre_state.pending_consolidations

@@ -25,21 +25,6 @@ def register_xmss_pubkeys(spec, state, indices=None):
         )
 
 
-def advance_to_next_registration_period(spec, state):
-    """
-    Move ``state`` to the first slot of the next registration period. That slot
-    is the cutoff slot of an upgrade one period later.
-    """
-    period = spec.compute_start_slot_at_epoch(spec.config.EPOCHS_PER_PQ_REGISTRATION_PERIOD)
-    state.slot = state.slot - state.slot % period + period
-
-
-def set_finalized_epoch(spec, state, epoch):
-    state.finalized_checkpoint = spec.Checkpoint(
-        epoch=epoch, root=spec.get_block_root(state, epoch)
-    )
-
-
 def register_builder_xmss_pubkeys(spec, state, indices=None):
     """
     Add a PQ registration of each builder's XMSS public key.
@@ -52,3 +37,23 @@ def register_builder_xmss_pubkeys(spec, state, indices=None):
                 builder_pubkey=state.builders[index].pubkey, pq_data=xmss_builder_pubkeys[index]
             )
         )
+
+
+def advance_to_next_registration_period(spec, state):
+    """
+    Move ``state`` to the first slot of the next registration period. That slot
+    is the cutoff slot of an upgrade one period later.
+    """
+    slots_per_period = spec.SLOTS_PER_EPOCH * spec.Uint64(
+        spec.config.EPOCHS_PER_PQ_REGISTRATION_PERIOD
+    )
+    state.slot = state.slot - state.slot % slots_per_period + slots_per_period
+
+
+def set_finalized_epoch(spec, state, epoch):
+    """
+    Mark ``epoch`` finalized.
+    """
+    state.finalized_checkpoint = spec.Checkpoint(
+        epoch=epoch, root=spec.get_block_root(state, epoch)
+    )

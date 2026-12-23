@@ -9,7 +9,7 @@
 - [Helpers](#helpers)
   - [Validators](#validators)
     - [New `get_upgrade_sweep_threshold`](#new-get_upgrade_sweep_threshold)
-    - [New `get_cutoff_validator_pq_registrations`](#new-get_cutoff_validator_pq_registrations)
+    - [New `get_eligible_validator_pq_registrations`](#new-get_eligible_validator_pq_registrations)
     - [New `upgrade_validators_to_izar`](#new-upgrade_validators_to_izar)
     - [New `is_legacy_validator`](#new-is_legacy_validator)
     - [New `is_valid_consolidation`](#new-is_valid_consolidation)
@@ -44,6 +44,10 @@ Warning: this configuration is not definitive.
 | `IZAR_FORK_VERSION` | `Version("0x09000000")`               |
 | `IZAR_FORK_EPOCH`   | `Epoch(18446744073709551615)` **TBD** |
 
+`IZAR_FORK_EPOCH` SHOULD be a multiple of `EPOCHS_PER_PQ_REGISTRATION_PERIOD`,
+so that the cutoff slot for validator PQ registrations is the first slot of
+epoch `IZAR_FORK_EPOCH - EPOCHS_PER_PQ_REGISTRATION_PERIOD`.
+
 ## Helpers
 
 ### Validators
@@ -70,13 +74,13 @@ def get_upgrade_sweep_threshold(
     return max(sweep_threshold, validator.effective_balance)
 ```
 
-#### New `get_cutoff_validator_pq_registrations`
+#### New `get_eligible_validator_pq_registrations`
 
 *Note*: The upgrade uses the validator PQ registrations as they were at the
 cutoff slot, the first slot of the registration period that contains the last
 epoch before the upgrade. A registration written after the cutoff slot is
-replaced by the registration that Heze kept for the validator in that period,
-and is ineligible if there is none. The order of the registrations is preserved.
+replaced by the previous registration of the validator in that period, and is
+ineligible if there is none.
 
 *Note*: A registration is eligible only if it was written at or before the
 finalized slot. If the cutoff slot is finalized, this holds for every
@@ -84,16 +88,13 @@ registration written at or before it, so all branches use the same
 registrations.
 
 ```python
-def get_cutoff_validator_pq_registrations(
+def get_eligible_validator_pq_registrations(
     pre: heze.BeaconState,
 ) -> Sequence[heze.ValidatorPQRegistration]:
     """
-    Return the eligible validator PQ registrations as they were at the cutoff slot.
+    Return finalized registrations as they were at the cutoff slot.
     """
-    last_epoch = heze.get_previous_epoch(pre)
-    cutoff_slot = compute_start_slot_at_epoch(
-        Epoch(last_epoch - last_epoch % EPOCHS_PER_PQ_REGISTRATION_PERIOD)
-    )
+    cutoff_slot = heze.compute_pq_registration_period_start_slot(heze.get_previous_epoch(pre))
     finalized_slot = compute_start_slot_at_epoch(pre.finalized_checkpoint.epoch)
 
     previous: dict[ValidatorIndex, heze.ValidatorPQRegistration] = {}
@@ -114,10 +115,6 @@ def get_cutoff_validator_pq_registrations(
 ```
 
 #### New `upgrade_validators_to_izar`
-
-*Note*: A validator's registration for itself is eligible only if it is among
-the registrations as they were at the cutoff slot. See
-`get_cutoff_validator_pq_registrations`.
 
 *Note*: A validator keeps its eligible registration even if it has initiated an
 exit. This ensures that an exit alone cannot change the public key assigned to
@@ -158,7 +155,7 @@ def upgrade_validators_to_izar(pre: heze.BeaconState) -> Validators:
             )
         )
 
-    for registration in get_cutoff_validator_pq_registrations(pre):
+    for registration in get_eligible_validator_pq_registrations(pre):
         if registration.validator_index != registration.target_index:
             continue
 
@@ -240,10 +237,6 @@ def apply_consolidation(
 consolidations via PQ registration in registration order. Consolidations consume
 no additional churn. Consolidation churn already consumed is not released.
 
-*Note*: A consolidation via PQ registration is eligible only if it is among the
-registrations as they were at the cutoff slot. See
-`get_cutoff_validator_pq_registrations`.
-
 *Note*: A source that has initiated an exit is ineligible for consolidation via
 PQ registration. This restriction does not apply to pending consolidations.
 
@@ -276,7 +269,7 @@ def process_consolidations(pre: heze.BeaconState, post: BeaconState) -> None:
     for consolidation in pre.pending_consolidations:
         consolidations.append((consolidation.source_index, consolidation.target_index))
 
-    for registration in get_cutoff_validator_pq_registrations(pre):
+    for registration in get_eligible_validator_pq_registrations(pre):
         if registration.validator_index == registration.target_index:
             continue
         if pre.validators[registration.validator_index].exit_epoch != FAR_FUTURE_EPOCH:
@@ -568,19 +561,16 @@ If `state.slot % SLOTS_PER_EPOCH == 0` and
 `compute_epoch_at_slot(state.slot) == IZAR_FORK_EPOCH`, an irregular state
 change is made to upgrade to Izar.
 
-*Note*: A validator PQ registration counts only if it was written at or before
-both the cutoff slot and the finalized slot. An update after the cutoff slot
-does not count and does not replace the registration that does. Two branches
-that have finalized the cutoff slot assign the same public key to a validator.
-Two branches with the same finalized checkpoint cannot assign different
-registered public keys to the same validator. If the cutoff slot is not
-finalized, one branch may assign a derived public key while the other assigns
-the registered public key.
+*Note*: A validator PQ registration counts only once finalized. Two branches
+with the same finalized checkpoint cannot assign different registered public
+keys to the same validator. One branch may assign a derived public key while the
+other assigns the registered public key, unless both have finalized the cutoff
+slot.
 
-*Note*: `IZAR_FORK_EPOCH` must be a multiple of
-`EPOCHS_PER_PQ_REGISTRATION_PERIOD`, so that the cutoff slot is the first slot
-of epoch `IZAR_FORK_EPOCH - EPOCHS_PER_PQ_REGISTRATION_PERIOD`. The last update
-of a registration must therefore occur by that slot.
+*Note*: The upgrade uses each validator PQ registration as it was at the cutoff
+slot. A later update does not count and does not replace the registration that
+does. The last update must therefore occur by the cutoff slot, or by the
+finalized slot if that is earlier.
 
 *Note*: The proposers and the payload timeliness committees of the upgrade epoch
 and the next are drawn again from the upgraded state, since committees are drawn

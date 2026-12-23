@@ -45,7 +45,7 @@ def prepare_validator_pq_consolidation_request(
 
 
 def get_slots_per_pq_registration_period(spec):
-    return spec.compute_start_slot_at_epoch(spec.config.EPOCHS_PER_PQ_REGISTRATION_PERIOD)
+    return spec.SLOTS_PER_EPOCH * spec.Uint64(spec.config.EPOCHS_PER_PQ_REGISTRATION_PERIOD)
 
 
 def get_validator_pq_registrations(state):
@@ -156,20 +156,20 @@ def test_process_validator_pq_registration_request__resubmission_updates_slot(sp
 @with_all_phases_from_to(HEZE, IZAR)
 @spec_state_test
 def test_process_validator_pq_registration_request__overwrite_in_later_period(spec, state):
-    period = get_slots_per_pq_registration_period(spec)
+    slots_per_period = get_slots_per_pq_registration_period(spec)
     state.slot += 3
     set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
     spec.process_validator_pq_registration_request(
         state, prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 80)
     )
     registration = state.validator_pq_registrations[0].copy()
-    state.slot = period + 3
+    state.slot = slots_per_period + 3
     request = prepare_validator_pq_registration_request(spec, state, 0, b"\x33" * 80)
 
     yield from run_validator_pq_registration_request_processing(spec, state, request)
 
     previous = state.previous_validator_pq_registrations
-    assert previous.period_start_slot == period
+    assert previous.period_start_slot == slots_per_period
     assert list(previous.registrations) == [registration]
     assert state.validator_pq_registrations[0].pq_data == b"\x33" * 80
     assert state.validator_pq_registrations[0].slot == state.slot
@@ -178,8 +178,8 @@ def test_process_validator_pq_registration_request__overwrite_in_later_period(sp
 @with_all_phases_from_to(HEZE, IZAR)
 @spec_state_test
 def test_process_validator_pq_registration_request__overwrite_in_same_period(spec, state):
-    period = get_slots_per_pq_registration_period(spec)
-    state.slot = period + 1
+    slots_per_period = get_slots_per_pq_registration_period(spec)
+    state.slot = slots_per_period + 1
     set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
     spec.process_validator_pq_registration_request(
         state, prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 80)
@@ -198,25 +198,22 @@ def test_process_validator_pq_registration_request__overwrite_in_same_period(spe
 @with_all_phases_from_to(HEZE, IZAR)
 @spec_state_test
 def test_process_validator_pq_registration_request__overwrite_at_period_start(spec, state):
-    """
-    Test that a request processed at the first slot of a period keeps no
-    previous registration, since it writes the registration as of that slot.
-    """
-    period = get_slots_per_pq_registration_period(spec)
+    slots_per_period = get_slots_per_pq_registration_period(spec)
     state.slot += 3
     set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
     spec.process_validator_pq_registration_request(
         state, prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 80)
     )
-    state.slot = period
+    state.slot = slots_per_period
     request = prepare_validator_pq_registration_request(spec, state, 0, b"\x33" * 80)
 
     yield from run_validator_pq_registration_request_processing(spec, state, request)
 
+    # The request writes the registration as it is at the first slot of the period
     previous = state.previous_validator_pq_registrations
     assert previous.period_start_slot == 0
     assert len(previous.registrations) == 0
-    assert state.validator_pq_registrations[0].slot == period
+    assert state.validator_pq_registrations[0].slot == slots_per_period
 
 
 @with_all_phases_from_to(HEZE, IZAR)
@@ -224,12 +221,8 @@ def test_process_validator_pq_registration_request__overwrite_at_period_start(sp
 def test_process_validator_pq_registration_request__overwrite_of_period_start_registration(
     spec, state
 ):
-    """
-    Test that a registration written at the first slot of a period is kept when
-    it is overwritten later in that period.
-    """
-    period = get_slots_per_pq_registration_period(spec)
-    state.slot = period
+    slots_per_period = get_slots_per_pq_registration_period(spec)
+    state.slot = slots_per_period
     set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
     spec.process_validator_pq_registration_request(
         state, prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 80)
@@ -241,21 +234,21 @@ def test_process_validator_pq_registration_request__overwrite_of_period_start_re
     yield from run_validator_pq_registration_request_processing(spec, state, request)
 
     previous = state.previous_validator_pq_registrations
-    assert previous.period_start_slot == period
+    assert previous.period_start_slot == slots_per_period
     assert list(previous.registrations) == [registration]
 
 
 @with_all_phases_from_to(HEZE, IZAR)
 @spec_state_test
 def test_process_validator_pq_registration_request__second_overwrite_in_period(spec, state):
-    period = get_slots_per_pq_registration_period(spec)
+    slots_per_period = get_slots_per_pq_registration_period(spec)
     state.slot += 3
     set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
     spec.process_validator_pq_registration_request(
         state, prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 80)
     )
     registration = state.validator_pq_registrations[0].copy()
-    state.slot = period + 1
+    state.slot = slots_per_period + 1
     spec.process_validator_pq_registration_request(
         state, prepare_validator_pq_registration_request(spec, state, 0, b"\x33" * 80)
     )
@@ -271,14 +264,14 @@ def test_process_validator_pq_registration_request__second_overwrite_in_period(s
 @with_all_phases_from_to(HEZE, IZAR)
 @spec_state_test
 def test_process_validator_pq_registration_request__resubmission_in_later_period(spec, state):
-    period = get_slots_per_pq_registration_period(spec)
+    slots_per_period = get_slots_per_pq_registration_period(spec)
     state.slot += 3
     set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
     spec.process_validator_pq_registration_request(
         state, prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 80)
     )
     registration = state.validator_pq_registrations[0].copy()
-    state.slot = period + 3
+    state.slot = slots_per_period + 3
     request = prepare_validator_pq_registration_request(spec, state, 0, b"\x22" * 80)
 
     yield from run_validator_pq_registration_request_processing(spec, state, request)
@@ -291,7 +284,7 @@ def test_process_validator_pq_registration_request__resubmission_in_later_period
 @with_all_phases_from_to(HEZE, IZAR)
 @spec_state_test
 def test_process_validator_pq_registration_request__later_period_drops_previous(spec, state):
-    period = get_slots_per_pq_registration_period(spec)
+    slots_per_period = get_slots_per_pq_registration_period(spec)
     state.slot += 3
     for validator_index, pq_data in ((0, b"\x22" * 80), (1, b"\x33" * 80)):
         set_compounding_withdrawal_address(spec, state, validator_index, b"\x11" * 20)
@@ -299,25 +292,25 @@ def test_process_validator_pq_registration_request__later_period_drops_previous(
             state, prepare_validator_pq_registration_request(spec, state, validator_index, pq_data)
         )
     registration = state.validator_pq_registrations[1].copy()
-    state.slot = period + 3
+    state.slot = slots_per_period + 3
     spec.process_validator_pq_registration_request(
         state, prepare_validator_pq_registration_request(spec, state, 0, b"\x44" * 80)
     )
     assert len(state.previous_validator_pq_registrations.registrations) == 1
-    state.slot = 2 * period + 3
+    state.slot = 2 * slots_per_period + 3
     request = prepare_validator_pq_registration_request(spec, state, 1, b"\x55" * 80)
 
     yield from run_validator_pq_registration_request_processing(spec, state, request)
 
     previous = state.previous_validator_pq_registrations
-    assert previous.period_start_slot == 2 * period
+    assert previous.period_start_slot == 2 * slots_per_period
     assert list(previous.registrations) == [registration]
 
 
 @with_all_phases_from_to(HEZE, IZAR)
 @spec_state_test
 def test_process_validator_pq_registration_request__two_overwrites_in_later_period(spec, state):
-    period = get_slots_per_pq_registration_period(spec)
+    slots_per_period = get_slots_per_pq_registration_period(spec)
     state.slot += 3
     for validator_index, pq_data in ((0, b"\x22" * 80), (1, b"\x33" * 80)):
         set_compounding_withdrawal_address(spec, state, validator_index, b"\x11" * 20)
@@ -325,7 +318,7 @@ def test_process_validator_pq_registration_request__two_overwrites_in_later_peri
             state, prepare_validator_pq_registration_request(spec, state, validator_index, pq_data)
         )
     registrations = [registration.copy() for registration in state.validator_pq_registrations]
-    state.slot = period + 3
+    state.slot = slots_per_period + 3
     spec.process_validator_pq_registration_request(
         state, prepare_validator_pq_registration_request(spec, state, 1, b"\x44" * 80)
     )
@@ -1271,7 +1264,7 @@ def test_process_validator_pq_registration_request__consolidation_resubmission_u
 def test_process_validator_pq_registration_request__consolidation_overwrite_in_later_period(
     spec, state
 ):
-    period = get_slots_per_pq_registration_period(spec)
+    slots_per_period = get_slots_per_pq_registration_period(spec)
     state.slot += 3
     set_compounding_withdrawal_address(spec, state, 0, b"\x11" * 20)
     set_compounding_withdrawal_address(spec, state, 1, b"\x11" * 20)
@@ -1283,7 +1276,7 @@ def test_process_validator_pq_registration_request__consolidation_overwrite_in_l
         prepare_validator_pq_consolidation_request(spec, state, 0, 1),
     )
     consolidation = state.validator_pq_registrations[1].copy()
-    state.slot = period + 3
+    state.slot = slots_per_period + 3
     request = prepare_validator_pq_registration_request(spec, state, 0, b"\x33" * 80)
 
     yield from run_validator_pq_registration_request_processing(spec, state, request)

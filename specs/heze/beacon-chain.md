@@ -14,7 +14,7 @@
   - [Execution-layer triggered requests](#execution-layer-triggered-requests)
 - [Presets](#presets)
   - [Execution](#execution)
-- [Configuration](#configuration)
+- [Configs](#configs)
   - [Time parameters](#time-parameters)
 - [Containers](#containers)
   - [New containers](#new-containers)
@@ -27,9 +27,9 @@
     - [`BeaconBlockBody`](#beaconblockbody)
     - [`BeaconState`](#beaconstate)
     - [`ExecutionRequests`](#executionrequests)
-- [Helper functions](#helper-functions)
+- [Helpers](#helpers)
   - [Misc](#misc)
-    - [New `get_pq_registration_period_start_slot`](#new-get_pq_registration_period_start_slot)
+    - [New `compute_pq_registration_period_start_slot`](#new-compute_pq_registration_period_start_slot)
 - [Beacon chain state transition function](#beacon-chain-state-transition-function)
   - [Epoch processing](#epoch-processing)
     - [Modified `apply_pending_deposit`](#modified-apply_pending_deposit)
@@ -128,7 +128,7 @@ class BuilderPQRegistrations(ProgressiveList[BuilderPQRegistration]):
 | `MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD` | `Uint64(2**10)` (= 1,024) |
 | `MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD`   | `Uint64(2**10)` (= 1,024) |
 
-## Configuration
+## Configs
 
 ### Time parameters
 
@@ -177,9 +177,12 @@ class ValidatorPQRegistration(Container):
 
 #### `PreviousValidatorPQRegistrations`
 
+*Note*: `registrations` holds validator PQ registrations as they were at
+`period_start_slot`, the first slot of a registration period, that have been
+overwritten since.
+
 ```python
 class PreviousValidatorPQRegistrations(Container):
-    # First slot of the registration period in which the registrations were overwritten
     period_start_slot: Slot
     registrations: ValidatorPQRegistrations
 ```
@@ -241,10 +244,11 @@ class BeaconBlockBody(ProgressiveContainer):
 
 #### `BeaconState`
 
-*Note*: This specification gives the PQ material in `validator_pq_registrations`
-and `builder_pq_registrations` no meaning beyond requiring its first 40 bytes to
-be unique, except in validator registrations that are consolidations, where it
-is zeroed. A later fork that migrates to post-quantum signatures will define how
+*Note*: This specification gives the PQ material in
+`validator_pq_registrations`, `previous_validator_pq_registrations` and
+`builder_pq_registrations` no meaning beyond requiring its first 40 bytes to be
+unique, except in validator registrations that are consolidations, where it is
+zeroed. A later fork that migrates to post-quantum signatures will define how
 the PQ material, the consolidations, and the sweep thresholds are used. These
 fields are temporary and will be removed after that migration.
 
@@ -327,14 +331,14 @@ class ExecutionRequests(ProgressiveContainer):
     builder_pq_registrations: BuilderPQRegistrationRequests
 ```
 
-## Helper functions
+## Helpers
 
 ### Misc
 
-#### New `get_pq_registration_period_start_slot`
+#### New `compute_pq_registration_period_start_slot`
 
 ```python
-def get_pq_registration_period_start_slot(epoch: Epoch) -> Slot:
+def compute_pq_registration_period_start_slot(epoch: Epoch) -> Slot:
     """
     Return the first slot of the registration period that contains ``epoch``.
     """
@@ -565,12 +569,13 @@ registration cannot form a loop.
 *Note*: Time is divided into registration periods of
 `EPOCHS_PER_PQ_REGISTRATION_PERIOD` epochs. Before a request overwrites a
 registration as it was at the first slot of the current period, that
-registration is kept in `previous_validator_pq_registrations`, and the
-registrations kept during earlier periods are dropped. The fork that migrates to
+registration is added to `previous_validator_pq_registrations`, and the previous
+registrations of earlier periods are dropped. The fork that migrates to
 post-quantum signatures can therefore use the registrations as they were at the
-first slot of the period before its upgrade, which are the same on all branches
-that share the chain up to that slot. Requests are always processed, but a
-request processed after that slot does not count for that upgrade.
+first slot of the period that contains the last epoch before its upgrade, which
+are the same on all branches that share the chain up to that slot. Requests are
+always processed, but a request processed after that slot does not count for
+that upgrade.
 
 *Note*: Consolidations into a validator are kept when it stops being registered
 for itself. The fork that migrates to post-quantum signatures is expected to
@@ -647,8 +652,8 @@ def process_validator_pq_registration_request(
     # Overwrite an existing registration for the validator
     for registration in state.validator_pq_registrations:
         if registration.validator_index == validator_index:
-            # Keep the registration as it was at the first slot of the period
-            period_start_slot = get_pq_registration_period_start_slot(get_current_epoch(state))
+            # Add the registration as it was at the first slot of the period
+            period_start_slot = compute_pq_registration_period_start_slot(get_current_epoch(state))
             if registration.slot <= period_start_slot < state.slot:
                 previous = state.previous_validator_pq_registrations
                 if previous.period_start_slot != period_start_slot:
