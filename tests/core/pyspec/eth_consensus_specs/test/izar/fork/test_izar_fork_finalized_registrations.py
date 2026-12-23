@@ -9,6 +9,7 @@ from eth_consensus_specs.test.helpers.izar.fork import (
     run_fork_test,
 )
 from eth_consensus_specs.test.helpers.izar.registrations import (
+    advance_to_next_registration_period,
     get_registration_pq_data,
     register_xmss_pubkeys,
 )
@@ -63,6 +64,9 @@ def test_fork_drops_unfinalized_registrations(spec, phases, state):
             register(spec, state, index, finalized_slot + 1)
         else:
             register(spec, state, index, finalized_slot - 1)
+    # Reach the cutoff slot, which is not finalized, then the upgrade
+    advance_to_next_registration_period(spec, state)
+    advance_to_next_registration_period(spec, state)
 
     post_spec = phases[IZAR]
     post_state = yield from run_fork_test(post_spec, state)
@@ -82,8 +86,8 @@ def test_fork_drops_unfinalized_registrations(spec, phases, state):
 def test_fork_branches_agreeing_on_finality_share_keys(spec, phases, state):
     """
     Two branches that split after the finalized checkpoint and register
-    different keys, or change a key, before the upgrade give every index the
-    same key after it.
+    different keys, or change a key, before a cutoff slot that is not finalized
+    give every index at most one registered key after the upgrade.
     """
     finalized_slot = finalize_at(spec, state, FINALIZED_EPOCH)
     count = len(state.validators)
@@ -103,6 +107,10 @@ def test_fork_branches_agreeing_on_finality_share_keys(spec, phases, state):
                 xmss_pubkeys[count + 2], get_vrf_root(count + 2)
             )
             registration.slot = finalized_slot + 2
+    # Reach the cutoff slot, which is not finalized, then the upgrade
+    for branch in (branch_a, branch_b):
+        advance_to_next_registration_period(spec, branch)
+        advance_to_next_registration_period(spec, branch)
 
     post_spec = phases[IZAR]
     post_a = post_spec.upgrade_to_izar(branch_a.copy())

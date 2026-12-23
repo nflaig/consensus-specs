@@ -8,8 +8,10 @@ from eth_consensus_specs.test.context import (
 from eth_consensus_specs.test.helpers.constants import HEZE, IZAR
 from eth_consensus_specs.test.helpers.izar.fork import IZAR_FORK_TEST_META_TAGS, run_fork_test
 from eth_consensus_specs.test.helpers.izar.registrations import (
+    advance_to_next_registration_period,
     get_registration_pq_data,
     register_xmss_pubkeys,
+    set_finalized_epoch,
 )
 from eth_consensus_specs.test.helpers.keys import get_vrf_root, xmss_pubkeys
 from eth_consensus_specs.test.helpers.state import next_epoch
@@ -105,12 +107,65 @@ def test_fork_pq_consolidation_ignores_unfinalized_registration(spec, phases, st
     state.slot += 1
     request = prepare_validator_pq_consolidation_request(spec, state, source, target)
     spec.process_validator_pq_registration_request(state, request)
-    state.slot = spec.SLOTS_PER_EPOCH
+    # Reach the cutoff slot, which is not finalized, then the upgrade
+    advance_to_next_registration_period(spec, state)
+    advance_to_next_registration_period(spec, state)
 
     post = yield from run_fork_test(phases[IZAR], state)
 
     assert post.balances[source] == state.balances[source]
     assert post.balances[target] == state.balances[target]
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@with_custom_state(default_balances_electra, default_activation_threshold)
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_pq_consolidation_ignores_registration_after_cutoff_slot(spec, phases, state):
+    source, target = 0, 1
+    register_xmss_pubkeys(spec, state)
+    state.validator_pq_registrations[target].sweep_threshold = 8192
+    advance_to_next_registration_period(spec, state)
+    state.slot += 1
+    request = prepare_validator_pq_consolidation_request(spec, state, source, target)
+    spec.process_validator_pq_registration_request(state, request)
+    assert state.validator_pq_registrations[source].target_index == target
+    advance_to_next_registration_period(spec, state)
+    set_finalized_epoch(spec, state, spec.get_current_epoch(state) - 2)
+
+    post = yield from run_fork_test(phases[IZAR], state)
+
+    # The source keeps the registration for itself that it had at the cutoff slot
+    assert not phases[IZAR].is_legacy_validator(state, post, source)
+    assert post.balances[source] == state.balances[source]
+    assert post.balances[target] == state.balances[target]
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@with_custom_state(default_balances_electra, default_activation_threshold)
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_pq_consolidation_overwritten_after_cutoff_slot(spec, phases, state):
+    source, target = 0, 1
+    register_xmss_pubkeys(spec, state)
+    state.validator_pq_registrations[target].sweep_threshold = 8192
+    request = prepare_validator_pq_consolidation_request(spec, state, source, target)
+    spec.process_validator_pq_registration_request(state, request)
+    advance_to_next_registration_period(spec, state)
+    state.slot += 1
+    pq_data = get_registration_pq_data(xmss_pubkeys[source], get_vrf_root(source))
+    request = prepare_validator_pq_registration_request(spec, state, source, pq_data)
+    spec.process_validator_pq_registration_request(state, request)
+    assert state.validator_pq_registrations[source].target_index == source
+    advance_to_next_registration_period(spec, state)
+    set_finalized_epoch(spec, state, spec.get_current_epoch(state) - 2)
+
+    post = yield from run_fork_test(phases[IZAR], state)
+
+    # The consolidation that the source had registered at the cutoff slot applies
+    assert phases[IZAR].is_legacy_validator(state, post, source)
+    assert post.balances[source] == 0
+    assert post.balances[target] == state.balances[source] + state.balances[target]
 
 
 @with_phases(phases=[HEZE], other_phases=[IZAR])
@@ -211,13 +266,45 @@ def test_fork_pq_consolidation_ignores_target_reregistered_after_finality(spec, 
     pq_data = get_registration_pq_data(xmss_pubkeys[target], get_vrf_root(target))
     request = prepare_validator_pq_registration_request(spec, state, target, pq_data)
     spec.process_validator_pq_registration_request(state, request)
-    state.slot = spec.SLOTS_PER_EPOCH
+    # Reach the cutoff slot, which is not finalized, then the upgrade
+    advance_to_next_registration_period(spec, state)
+    advance_to_next_registration_period(spec, state)
 
     post = yield from run_fork_test(phases[IZAR], state)
 
     assert phases[IZAR].is_legacy_validator(state, post, target)
     assert post.balances[source] == state.balances[source]
     assert post.balances[target] == state.balances[target]
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@with_custom_state(default_balances_electra, default_activation_threshold)
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_pq_consolidation_keeps_target_reregistered_after_cutoff_slot(spec, phases, state):
+    source, target = 0, 1
+    balance = 1024 * spec.EFFECTIVE_BALANCE_INCREMENT
+    register_xmss_pubkeys(spec, state)
+    set_compounding_withdrawal_credential_with_balance(spec, state, target, balance=balance)
+    request = prepare_validator_pq_consolidation_request(spec, state, source, target)
+    spec.process_validator_pq_registration_request(state, request)
+    # An update after the cutoff slot does not replace the registration at that slot
+    advance_to_next_registration_period(spec, state)
+    state.slot += 1
+    pq_data = get_registration_pq_data(xmss_pubkeys[target], get_vrf_root(target))
+    request = prepare_validator_pq_registration_request(spec, state, target, pq_data)
+    spec.process_validator_pq_registration_request(state, request)
+    assert state.validator_pq_registrations[target].slot == state.slot
+    advance_to_next_registration_period(spec, state)
+    set_finalized_epoch(spec, state, spec.get_current_epoch(state) - 2)
+
+    post = yield from run_fork_test(phases[IZAR], state)
+
+    # The target is registered, so the source fills it to its maximum effective balance
+    assert not phases[IZAR].is_legacy_validator(state, post, target)
+    amount = spec.MAX_EFFECTIVE_BALANCE_ELECTRA - balance
+    assert post.balances[source] == state.balances[source] - amount
+    assert post.balances[target] == state.balances[target] + amount
 
 
 @with_phases(phases=[HEZE], other_phases=[IZAR])

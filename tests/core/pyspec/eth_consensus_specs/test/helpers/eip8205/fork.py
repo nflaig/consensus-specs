@@ -57,6 +57,7 @@ def run_fork_test(post_spec, pre_state):
         "ptc_window",
         "validator_pq_registrations",
         "builder_pq_registrations",
+        "previous_validator_pq_registrations",
     ]
     for field in stable_fields:
         assert getattr(pre_state, field) == getattr(post_state, field)

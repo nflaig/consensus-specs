@@ -66,7 +66,7 @@ offline balance.
 
 ```python
 class BeaconState(ProgressiveContainer):
-    ACTIVE_FIELDS = active_fields(width=49, gaps=(8, 9, 10, 28))
+    ACTIVE_FIELDS = active_fields(width=50, gaps=(8, 9, 10, 28))
 
     genesis_time: Uint64
     genesis_validators_root: Root
@@ -112,6 +112,7 @@ class BeaconState(ProgressiveContainer):
     ptc_window: PayloadTimelinessCommitteeWindow
     validator_pq_registrations: ValidatorPQRegistrations
     builder_pq_registrations: BuilderPQRegistrations
+    previous_validator_pq_registrations: PreviousValidatorPQRegistrations
     # [New in EIP7716]
     smoothed_offline_balance: Gwei
 ```

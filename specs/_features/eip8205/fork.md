@@ -95,6 +95,7 @@ def upgrade_to_eip8205(pre: heze.BeaconState) -> BeaconState:
         ptc_window=pre.ptc_window,
         validator_pq_registrations=pre.validator_pq_registrations,
         builder_pq_registrations=pre.builder_pq_registrations,
+        previous_validator_pq_registrations=pre.previous_validator_pq_registrations,
         # [New in EIP8205]
         validator_preregistrations=ValidatorPreregistrations(),
     )

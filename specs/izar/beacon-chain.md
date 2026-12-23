@@ -573,7 +573,7 @@ class BeaconBlockBody(ProgressiveContainer):
 
 ```python
 class BeaconState(ProgressiveContainer):
-    ACTIVE_FIELDS = active_fields(width=50, gaps=(8, 9, 10, 22, 23, 28, 46, 47))
+    ACTIVE_FIELDS = active_fields(width=51, gaps=(8, 9, 10, 22, 23, 28, 46, 47, 48))
 
     genesis_time: Uint64
     genesis_validators_root: Root
@@ -623,6 +623,8 @@ class BeaconState(ProgressiveContainer):
     # Removed `validator_pq_registrations`
     # [Modified in Izar:EIP8530]
     # Removed `builder_pq_registrations`
+    # [Modified in Izar:EIP8530]
+    # Removed `previous_validator_pq_registrations`
     # [New in Izar:EIP8558]
     attesting_sets: AttestingSets
     # [New in Izar:EIP8558]
@@ -634,8 +636,8 @@ class BeaconState(ProgressiveContainer):
 
 ```diff
  class BeaconState(ProgressiveContainer):
--    ACTIVE_FIELDS = active_fields(width=48, gaps=(8, 9, 10, 28))
-+    ACTIVE_FIELDS = active_fields(width=50, gaps=(8, 9, 10, 22, 23, 28, 46, 47))
+-    ACTIVE_FIELDS = active_fields(width=49, gaps=(8, 9, 10, 28))
++    ACTIVE_FIELDS = active_fields(width=51, gaps=(8, 9, 10, 22, 23, 28, 46, 47, 48))
 
      genesis_time: Uint64
      genesis_validators_root: Root
@@ -681,6 +683,7 @@ class BeaconState(ProgressiveContainer):
      ptc_window: PayloadTimelinessCommitteeWindow
 -    validator_pq_registrations: ValidatorPQRegistrations
 -    builder_pq_registrations: BuilderPQRegistrations
+-    previous_validator_pq_registrations: PreviousValidatorPQRegistrations
 +    attesting_sets: AttestingSets
 +    core_entry_balance: Gwei
 ```

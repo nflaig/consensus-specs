@@ -28,6 +28,34 @@ def quorum_of(post_spec, pre_state):
     )
 
 
+def get_cutoff_validator_pq_registrations(post_spec, pre_state):
+    """
+    The validator PQ registrations that the upgrade uses: each registration as
+    it was at the cutoff slot, the first slot of the registration period that
+    contains the last epoch before the upgrade, if it was written at or before
+    the finalized slot.
+    """
+    last_epoch = max(int(post_spec.compute_epoch_at_slot(pre_state.slot)), 1) - 1
+    period = int(post_spec.config.EPOCHS_PER_PQ_REGISTRATION_PERIOD)
+    cutoff_slot = (last_epoch - last_epoch % period) * int(post_spec.SLOTS_PER_EPOCH)
+    finalized_slot = post_spec.compute_start_slot_at_epoch(pre_state.finalized_checkpoint.epoch)
+
+    previous = {}
+    if pre_state.previous_validator_pq_registrations.period_start_slot == cutoff_slot:
+        previous = {
+            int(registration.validator_index): registration
+            for registration in pre_state.previous_validator_pq_registrations.registrations
+        }
+
+    registrations = []
+    for registration in pre_state.validator_pq_registrations:
+        if registration.slot > cutoff_slot:
+            registration = previous.get(int(registration.validator_index))
+        if registration is not None and registration.slot <= finalized_slot:
+            registrations.append(registration)
+    return registrations
+
+
 def run_fork_test(post_spec, pre_state):
     yield "pre", pre_state
 
@@ -69,9 +97,9 @@ def run_fork_test(post_spec, pre_state):
     assert not hasattr(post_state, "next_sync_committee")
     assert not hasattr(post_state, "validator_pq_registrations")
     assert not hasattr(post_state, "builder_pq_registrations")
+    assert not hasattr(post_state, "previous_validator_pq_registrations")
 
     fork_epoch = post_spec.get_current_epoch(post_state)
-    finalized_slot = post_spec.compute_start_slot_at_epoch(pre_state.finalized_checkpoint.epoch)
 
     # A builder that has not initiated an exit takes the key of its latest
     # registration, finalized or not. Any other builder takes a key derived
@@ -123,14 +151,14 @@ def run_fork_test(post_spec, pre_state):
         pre_state.consolidation_balance_to_consume
     )
 
-    # A validator with a finalized registration for itself takes the keys it
-    # registered. Any other validator is a legacy validator: it takes keys
-    # derived from its BLS public key and is exited.
+    # A validator with a finalized registration for itself as of the cutoff
+    # slot takes the keys it registered. Any other validator is a legacy
+    # validator: it takes keys derived from its BLS public key and is exited.
+    cutoff_registrations = get_cutoff_validator_pq_registrations(post_spec, pre_state)
     registrations = {
         int(registration.validator_index): registration
-        for registration in pre_state.validator_pq_registrations
-        if registration.slot <= finalized_slot
-        and registration.target_index == registration.validator_index
+        for registration in cutoff_registrations
+        if registration.target_index == registration.validator_index
     }
 
     # Pending deposits for existing validators are renamed to their XMSS keys,
@@ -180,7 +208,8 @@ def run_fork_test(post_spec, pre_state):
         max_effective_balances.append(max_effective_balance)
 
     # Pending consolidations, then the finalized consolidations via
-    # registration of sources that have not initiated an exit, move as much of
+    # registration as of the cutoff slot of sources that have not initiated an
+    # exit, move as much of
     # the source's unlocked balance as fits below the target's maximum
     # effective balance, if the source is activated and not slashed and the
     # target is registered and not exiting. No pending consolidation survives.
@@ -189,9 +218,8 @@ def run_fork_test(post_spec, pre_state):
         for consolidation in pre_state.pending_consolidations
     ] + [
         (int(registration.validator_index), int(registration.target_index))
-        for registration in pre_state.validator_pq_registrations
-        if registration.slot <= finalized_slot
-        and registration.target_index != registration.validator_index
+        for registration in cutoff_registrations
+        if registration.target_index != registration.validator_index
         and pre_state.validators[registration.validator_index].exit_epoch
         == post_spec.FAR_FUTURE_EPOCH
     ]
