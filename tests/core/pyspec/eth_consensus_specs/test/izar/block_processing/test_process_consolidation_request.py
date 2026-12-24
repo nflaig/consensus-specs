@@ -7,6 +7,7 @@ ADDRESS = b"\x22" * 20
 OTHER_ADDRESS = b"\x33" * 20
 SOURCE_INDEX = 0
 TARGET_INDEX = 1
+PENDING_SOURCE_INDEX = 2
 
 
 def get_request_pubkey(spec, state, index):
@@ -139,6 +140,52 @@ def test_consolidation_over_target_sweep_threshold_ignored(spec, state):
         - state.balances[SOURCE_INDEX]
         + 1
     )
+
+    yield from run_consolidation_request_processing(spec, state, request, valid=False)
+
+
+@with_izar_and_later
+@with_presets([MINIMAL], "need sufficient consolidation churn limit")
+@spec_state_test
+def test_consolidation_ignores_source_excess_balance(spec, state):
+    """
+    Only the source's effective balance moves to the target, so a consolidation
+    is accepted when the source's excess balance alone would not fit.
+    """
+    request = prepare_consolidation(spec, state, target_max_effective_balance_eth=64)
+    state.balances[SOURCE_INDEX] += 2 * spec.EFFECTIVE_BALANCE_INCREMENT
+
+    yield from run_consolidation_request_processing(spec, state, request)
+
+
+@with_izar_and_later
+@with_presets([MINIMAL], "need sufficient consolidation churn limit")
+@spec_state_test
+def test_consolidation_to_target_sweep_threshold_with_pending_consolidation(spec, state):
+    """
+    A consolidation is accepted when it and the one already pending into the
+    same target take the target to exactly one increment above its sweep
+    threshold. One pending into another target does not count.
+    """
+    request = prepare_consolidation(spec, state, target_max_effective_balance_eth=95)
+    spec.initiate_validator_consolidation(state, PENDING_SOURCE_INDEX, TARGET_INDEX)
+    spec.initiate_validator_consolidation(state, PENDING_SOURCE_INDEX + 1, PENDING_SOURCE_INDEX + 2)
+
+    yield from run_consolidation_request_processing(spec, state, request)
+
+
+@with_izar_and_later
+@with_presets([MINIMAL], "need sufficient consolidation churn limit")
+@spec_state_test
+def test_consolidation_over_target_sweep_threshold_with_pending_consolidation_ignored(spec, state):
+    """
+    A consolidation that fits below the target's sweep threshold on its own is
+    ignored when it does not fit together with the one already pending into the
+    same target.
+    """
+    request = prepare_consolidation(spec, state, target_max_effective_balance_eth=95)
+    spec.initiate_validator_consolidation(state, PENDING_SOURCE_INDEX, TARGET_INDEX)
+    state.balances[TARGET_INDEX] += 1
 
     yield from run_consolidation_request_processing(spec, state, request, valid=False)
 
