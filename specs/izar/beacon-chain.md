@@ -93,6 +93,7 @@
     - [New `get_orbit_attestation_signature_count`](#new-get_orbit_attestation_signature_count)
     - [New `has_valid_signature_counts`](#new-has_valid_signature_counts)
     - [New `get_attester_base_reward`](#new-get_attester_base_reward)
+    - [New `get_pending_balance_to_consolidate`](#new-get_pending_balance_to_consolidate)
   - [Beacon state mutators](#beacon-state-mutators)
     - [New `compute_core_indices_and_update_churn`](#new-compute_core_indices_and_update_churn)
     - [New `compute_orbit_indices`](#new-compute_orbit_indices)
@@ -2090,6 +2091,23 @@ def get_attester_base_reward(state: BeaconState, index: ValidatorIndex, epoch: E
     return Gwei(base_reward * attesting_set.orbit_candidate_count // len(attesting_set.orbit))
 ```
 
+#### New `get_pending_balance_to_consolidate`
+
+*[New in Izar]*
+
+```python
+def get_pending_balance_to_consolidate(state: BeaconState, target_index: ValidatorIndex) -> Gwei:
+    """
+    Return the combined effective balance of the sources of the pending
+    consolidations into the validator at ``target_index``.
+    """
+    balance = Gwei(0)
+    for pending_consolidation in state.pending_consolidations:
+        if pending_consolidation.target_index == target_index:
+            balance += state.validators[pending_consolidation.source_index].effective_balance
+    return balance
+```
+
 ### Beacon state mutators
 
 #### New `compute_core_indices_and_update_churn`
@@ -3945,8 +3963,9 @@ def process_withdrawal_request(state: BeaconState, withdrawal_request: Withdrawa
 target are equal no longer switches the validator to compounding credentials.
 
 *Note*: A consolidation request is ignored if it would leave its target more
-than `EFFECTIVE_BALANCE_INCREMENT` above its maximum effective balance, an
-excess that the sweep would withdraw at once.
+than `EFFECTIVE_BALANCE_INCREMENT` above its maximum effective balance, together
+with the consolidations already pending into that target. The sweep would
+withdraw the excess at once, without consuming exit churn.
 
 ```python
 def process_consolidation_request(
@@ -3989,7 +4008,11 @@ def process_consolidation_request(
         return
 
     # [New in Izar]
-    consolidated_balance = state.balances[source_index] + state.balances[target_index]
+    consolidated_balance = (
+        state.balances[target_index]
+        + get_pending_balance_to_consolidate(state, target_index)
+        + source_validator.effective_balance
+    )
     if consolidated_balance > target_validator.max_effective_balance + EFFECTIVE_BALANCE_INCREMENT:
         return
 
@@ -4061,7 +4084,11 @@ def process_consolidation_request(
          return
 
 -    if not has_compounding_withdrawal_credential(target_validator):
-+    consolidated_balance = state.balances[source_index] + state.balances[target_index]
++    consolidated_balance = (
++        state.balances[target_index]
++        + get_pending_balance_to_consolidate(state, target_index)
++        + source_validator.effective_balance
++    )
 +    if consolidated_balance > target_validator.max_effective_balance + EFFECTIVE_BALANCE_INCREMENT:
          return
 
