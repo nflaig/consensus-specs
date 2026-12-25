@@ -721,7 +721,7 @@ def test_gossip_payload_attestation_message__ignore_block_not_at_assigned_slot(s
 @with_gloas_and_later
 @spec_state_test_with_matching_config
 @always_bls
-def test_gossip_payload_attestation_message__ptc_from_voted_block_branch(spec, state):
+def test_gossip_payload_attestation_message__ptc_from_attested_block_branch(spec, state):
     """
     Two branches that split two epochs ago have different PTCs. A payload
     attestation is checked with the PTC of the block it votes for: a vote for

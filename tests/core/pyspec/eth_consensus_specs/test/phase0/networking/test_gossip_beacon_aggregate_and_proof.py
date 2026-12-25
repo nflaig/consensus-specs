@@ -1714,9 +1714,9 @@ def test_gossip_beacon_aggregate_and_proof__ignore_finalized_not_ancestor(spec, 
 @always_bls
 def test_gossip_beacon_aggregate_and_proof__valid_target_epoch_after_empty_epochs(spec, state):
     """
-    Two empty epochs separate the voted block, here the head, from the target
+    Two empty epochs separate the attested block, here the head, from the target
     epoch. The RANDAO mix that seeds the target epoch is only written at the
-    start of the first of them, so the state of the voted block has to be
+    start of the first of them, so the state of the attested block has to be
     processed to the target epoch to give the right committees.
     """
     yield "topic", "meta", "beacon_aggregate_and_proof"
@@ -1768,7 +1768,7 @@ def test_gossip_beacon_aggregate_and_proof__valid_target_epoch_after_empty_epoch
 @with_all_phases_from_to(PHASE0, IZAR)
 @spec_state_test
 @always_bls
-def test_gossip_beacon_aggregate_and_proof__committee_from_voted_block_branch(spec, state):
+def test_gossip_beacon_aggregate_and_proof__committee_from_attested_block_branch(spec, state):
     """
     Two branches that split two epochs ago have different committees. An
     aggregate is checked with the committees of the block it votes for: a vote

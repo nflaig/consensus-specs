@@ -1251,9 +1251,9 @@ def test_gossip_beacon_attestation__ignore_finalized_not_ancestor(spec, state):
 @always_bls
 def test_gossip_beacon_attestation__valid_target_epoch_after_empty_epochs(spec, state):
     """
-    Two empty epochs separate the voted block, here the head, from the target
+    Two empty epochs separate the attested block, here the head, from the target
     epoch. The RANDAO mix that seeds the target epoch is only written at the
-    start of the first of them, so the state of the voted block has to be
+    start of the first of them, so the state of the attested block has to be
     processed to the target epoch to give the right committees.
     """
     yield "topic", "meta", "beacon_attestation"
@@ -1308,7 +1308,7 @@ def test_gossip_beacon_attestation__valid_target_epoch_after_empty_epochs(spec, 
 @with_all_phases
 @spec_state_test
 @always_bls
-def test_gossip_beacon_attestation__committee_from_voted_block_branch(spec, state):
+def test_gossip_beacon_attestation__committee_from_attested_block_branch(spec, state):
     """
     Two branches that split two epochs ago have different committees. An
     attestation is checked with the committees of the block it votes for: a
@@ -1364,7 +1364,7 @@ def test_gossip_beacon_attestation__committee_from_voted_block_branch(spec, stat
             }
             if expected == "reject":
                 # Before Electra the attester is given by its position in the
-                # committee, where the voted branch has another validator
+                # committee, where the attested branch has another validator
                 assert reason == (
                     "attester is not a member of the committee"
                     if is_post_electra(spec)

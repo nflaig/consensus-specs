@@ -1411,7 +1411,8 @@ def validate_proposer_preferences_gossip(
 *[Modified in Izar:EIP8530:EIP8558]*
 
 *Note*: A state holds only three epochs of attesting sets, so an attestation is
-ignored if the voted block's state no longer holds the set of the target epoch.
+ignored if the attested block's state no longer holds the set of the target
+epoch.
 
 ```python
 def validate_beacon_attestation_gossip(
@@ -1469,13 +1470,13 @@ def validate_beacon_attestation_gossip(
     if target_epoch < IZAR_FORK_EPOCH:
         raise GossipIgnore("attestation epoch is before the izar upgrade")
 
-    # The target epoch's committees on the voted block's branch, not the head's
+    # The target epoch's committees on the attested block's branch, not the head's
     state = store.block_states[block_root]
     # [New in Izar:EIP8558]
-    # [IGNORE] The voted block's state holds the attesting set of the target epoch:
-    # the clock disparity admits a target two epochs before the voted block's
+    # [IGNORE] The attested block's state holds the attesting set of the target epoch:
+    # the clock disparity admits a target two epochs before the attested block's
     if target_epoch + 1 < get_current_epoch(state):
-        raise GossipIgnore("attestation epoch is older than the voted block's previous epoch")
+        raise GossipIgnore("attestation epoch is older than the attested block's previous epoch")
     if get_current_epoch(state) < target_epoch:
         state = state.copy()
         process_slots(state, compute_start_slot_at_epoch(target_epoch))
@@ -1573,7 +1574,7 @@ def validate_beacon_attestation_gossip(
 +
      state = store.block_states[block_root]
 +    if target_epoch + 1 < get_current_epoch(state):
-+        raise GossipIgnore("attestation epoch is older than the voted block's previous epoch")
++        raise GossipIgnore("attestation epoch is older than the attested block's previous epoch")
      if get_current_epoch(state) < target_epoch:
          state = state.copy()
          process_slots(state, compute_start_slot_at_epoch(target_epoch))
