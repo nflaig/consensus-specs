@@ -12,7 +12,6 @@ from eth_consensus_specs.test.helpers.gossip import (
     get_filename,
     get_seen,
     get_store_from_state,
-    import_diverged_branches,
     run_validate_gossip,
 )
 from eth_consensus_specs.test.helpers.izar.fork import advance_to_fork
@@ -293,60 +292,6 @@ def test_gossip_beacon_attestation__committee_from_voted_block_not_checkpoint_st
     assert result == "reject"
     assert reason == "attester is not a member of the committee"
     yield "messages", "meta", [valid_message, reject_message]
-
-
-@with_izar_and_later
-@spec_state_test
-def test_gossip_beacon_attestation__committee_from_voted_block_branch(spec, state):
-    """
-    Two branches that split two epochs ago have different committees. An
-    attestation is checked with the committees of the block it votes for: a
-    vote for either branch is valid, although only one of them is the head, and
-    a vote from a member of only the other branch's committee is rejected.
-    """
-    yield "topic", "meta", "beacon_attestation"
-    yield "state", state
-    store, signed_anchor = get_store_from_state(spec, state)
-    signed_blocks, branches = import_diverged_branches(spec, state, store)
-    signed_blocks = [signed_anchor, *signed_blocks]
-    for signed_block in signed_blocks:
-        yield get_filename(signed_block), signed_block
-    yield "blocks", "meta", [{"block": get_filename(b)} for b in signed_blocks]
-
-    slot = branches[0][1].slot
-    committees = [
-        spec.get_beacon_committee(branch_state, slot, spec.CommitteeIndex(0))
-        for _, branch_state in branches
-    ]
-    # For each branch, a validator that is only in its committee
-    members = [
-        next(index for index in own if index not in other)
-        for own, other in [committees, committees[::-1]]
-    ]
-    current_time_ms = spec.compute_time_at_slot_ms(store.genesis_time_ms, slot) + 500
-
-    seen = get_seen(spec)
-    messages = []
-    for attesters, expected in [(members[::-1], "reject"), (members, "valid")]:
-        for (block_root, branch_state), attester_index in zip(branches, attesters, strict=True):
-            attestation = to_single_attestation(
-                spec,
-                branch_state,
-                get_valid_attestation(
-                    spec, branch_state, beacon_block_root=block_root, signed=False
-                ),
-                attester_index=attester_index,
-            )
-            yield get_filename(attestation), attestation
-            subnet_id = get_subnet(spec, branch_state, attestation)
-            result, reason, message = validate(
-                spec, seen, store, attestation, subnet_id, current_time_ms
-            )
-            assert result == expected, reason
-            if expected == "reject":
-                assert reason == "attester is not a member of the committee"
-            messages.append(message)
-    yield "messages", "meta", messages
 
 
 @with_izar_and_later

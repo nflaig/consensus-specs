@@ -92,6 +92,7 @@ def import_diverged_branches(spec, state, store):
     Import two branches of two blocks each into ``store``. They split at the
     slot after ``state``, so that by the epoch after next, where each has its
     second block, their RANDAO reveals have given them different committees.
+    Before Izar this needs ``@always_bls``, since stub reveals are all the same.
     Returns the imported blocks (oldest to newest) and, for each branch, its
     last block's root and post-state.
     """
