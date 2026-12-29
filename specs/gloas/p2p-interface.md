@@ -668,12 +668,6 @@ def validate_beacon_block_gossip(
     if block.slot <= store.blocks[block.parent_root].slot:
         raise GossipReject("block is not from a higher slot than its parent")
 
-    # [REJECT] The current finalized checkpoint is an ancestor of the block
-    finalized_epoch = store.finalized_checkpoint.epoch
-    finalized_checkpoint_block = get_checkpoint_block(store, block.parent_root, finalized_epoch)
-    if finalized_checkpoint_block != store.finalized_checkpoint.root:
-        raise GossipReject("finalized checkpoint is not an ancestor of block")
-
     parent_state = store.block_states[block.parent_root].copy()
     process_slots(parent_state, block.slot)
 
@@ -694,6 +688,12 @@ def validate_beacon_block_gossip(
     if is_parent_node_full(store, block):
         if not is_payload_verified(store, block.parent_root):
             raise GossipIgnore("parent payload is not verified")
+
+    # [REJECT] The current finalized checkpoint is an ancestor of the block
+    finalized_epoch = store.finalized_checkpoint.epoch
+    finalized_checkpoint_block = get_checkpoint_block(store, block.parent_root, finalized_epoch)
+    if finalized_checkpoint_block != store.finalized_checkpoint.root:
+        raise GossipReject("finalized checkpoint is not an ancestor of block")
 
     # [Modified in Gloas:EIP7732]
     # [REJECT] The bid's blob KZG commitment count is within the per-epoch limit

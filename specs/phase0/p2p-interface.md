@@ -673,12 +673,6 @@ def validate_beacon_block_gossip(
     if block.slot <= store.blocks[block.parent_root].slot:
         raise GossipReject("block is not from a higher slot than its parent")
 
-    # [REJECT] The current finalized checkpoint is an ancestor of the block
-    finalized_epoch = store.finalized_checkpoint.epoch
-    finalized_checkpoint_block = get_checkpoint_block(store, block.parent_root, finalized_epoch)
-    if finalized_checkpoint_block != store.finalized_checkpoint.root:
-        raise GossipReject("finalized checkpoint is not an ancestor of block")
-
     parent_state = store.block_states[block.parent_root].copy()
     process_slots(parent_state, block.slot)
 
@@ -692,6 +686,12 @@ def validate_beacon_block_gossip(
     signing_root = compute_signing_root(block, domain)
     if not bls.Verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
         raise GossipReject("invalid proposer signature")
+
+    # [REJECT] The current finalized checkpoint is an ancestor of the block
+    finalized_epoch = store.finalized_checkpoint.epoch
+    finalized_checkpoint_block = get_checkpoint_block(store, block.parent_root, finalized_epoch)
+    if finalized_checkpoint_block != store.finalized_checkpoint.root:
+        raise GossipReject("finalized checkpoint is not an ancestor of block")
 
     # [REJECT] The block is proposed by the expected proposer for the slot
     # (if shuffling is not available, IGNORE instead and MAY be queued for later)
