@@ -382,27 +382,6 @@ def validate_beacon_block_gossip(
     if block.parent_root not in store.block_states:
         raise GossipReject("block's parent is invalid")
 
-    # [Modified in Izar:EIP8530]
-    state = get_head_state(store)
-
-    # [REJECT] The proposer index is a valid validator index
-    if block.proposer_index >= len(state.validators):
-        raise GossipReject("proposer index out of range")
-
-    # [Modified in Izar:EIP8530]
-    # [REJECT] The proposer signature is valid
-    proposer = state.validators[block.proposer_index]
-    domain = get_domain(state, DOMAIN_BEACON_PROPOSER, compute_epoch_at_slot(block.slot))
-    signing_root = compute_signing_root(block, domain)
-    if not xmss_verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
-        raise GossipReject("invalid proposer signature")
-
-    # [IGNORE] If the parent block is full, the parent payload is valid
-    # (MAY be queued until the parent payload is verified)
-    if is_parent_node_full(store, block):
-        if not is_payload_verified(store, block.parent_root):
-            raise GossipIgnore("parent payload is not verified")
-
     # [REJECT] The block is from a higher slot than its parent
     if block.slot <= store.blocks[block.parent_root].slot:
         raise GossipReject("block is not from a higher slot than its parent")
@@ -412,6 +391,27 @@ def validate_beacon_block_gossip(
     finalized_checkpoint_block = get_checkpoint_block(store, block.parent_root, finalized_epoch)
     if finalized_checkpoint_block != store.finalized_checkpoint.root:
         raise GossipReject("finalized checkpoint is not an ancestor of block")
+
+    parent_state = store.block_states[block.parent_root].copy()
+    process_slots(parent_state, block.slot)
+
+    # [REJECT] The proposer index is a valid validator index
+    if block.proposer_index >= len(parent_state.validators):
+        raise GossipReject("proposer index out of range")
+
+    # [Modified in Izar:EIP8530]
+    # [REJECT] The proposer signature is valid
+    proposer = parent_state.validators[block.proposer_index]
+    domain = get_domain(parent_state, DOMAIN_BEACON_PROPOSER, compute_epoch_at_slot(block.slot))
+    signing_root = compute_signing_root(block, domain)
+    if not xmss_verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
+        raise GossipReject("invalid proposer signature")
+
+    # [IGNORE] If the parent block is full, the parent payload is valid
+    # (MAY be queued until the parent payload is verified)
+    if is_parent_node_full(store, block):
+        if not is_payload_verified(store, block.parent_root):
+            raise GossipIgnore("parent payload is not verified")
 
     # [REJECT] The bid's blob KZG commitment count is within the per-epoch limit
     max_blobs = get_blob_parameters(compute_epoch_at_slot(block.slot)).max_blobs_per_block
@@ -423,8 +423,6 @@ def validate_beacon_block_gossip(
         raise GossipReject("bid's parent does not equal block's parent")
 
     # [REJECT] The block is proposed by the expected proposer for the slot
-    parent_state = store.block_states[block.parent_root].copy()
-    process_slots(parent_state, block.slot)
     expected_proposer = get_beacon_proposer_index(parent_state)
     if block.proposer_index != expected_proposer:
         raise GossipReject("block proposer_index does not match expected proposer")
@@ -469,7 +467,7 @@ def validate_beacon_block_gossip(
      finalized_slot = compute_start_slot_at_epoch(store.finalized_checkpoint.epoch)
      if block.slot <= finalized_slot:
          raise GossipIgnore("block is not from a slot greater than the latest finalized slot")
-
++
 +    if not has_valid_signature_counts(block.body):
 +        raise GossipReject("too many signatures")
 +
@@ -485,29 +483,12 @@ def validate_beacon_block_gossip(
 +                raise GossipReject(
 +                    f"attester slashing attestation {number} has the wrong number of signatures"
 +                )
-+
+
      if block.parent_root not in store.blocks:
          raise GossipIgnore("block's parent has not been seen")
 
      if block.parent_root not in store.block_states:
          raise GossipReject("block's parent is invalid")
-
--    state = store.block_states[get_head(store).root]
-+    state = get_head_state(store)
-
-     if block.proposer_index >= len(state.validators):
-         raise GossipReject("proposer index out of range")
-
-     proposer = state.validators[block.proposer_index]
-     domain = get_domain(state, DOMAIN_BEACON_PROPOSER, compute_epoch_at_slot(block.slot))
-     signing_root = compute_signing_root(block, domain)
--    if not bls.Verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
-+    if not xmss_verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
-         raise GossipReject("invalid proposer signature")
-
-     if is_parent_node_full(store, block):
-         if not is_payload_verified(store, block.parent_root):
-             raise GossipIgnore("parent payload is not verified")
 
      if block.slot <= store.blocks[block.parent_root].slot:
          raise GossipReject("block is not from a higher slot than its parent")
@@ -517,6 +498,23 @@ def validate_beacon_block_gossip(
      if finalized_checkpoint_block != store.finalized_checkpoint.root:
          raise GossipReject("finalized checkpoint is not an ancestor of block")
 
+     parent_state = store.block_states[block.parent_root].copy()
+     process_slots(parent_state, block.slot)
+
+     if block.proposer_index >= len(parent_state.validators):
+         raise GossipReject("proposer index out of range")
+
+     proposer = parent_state.validators[block.proposer_index]
+     domain = get_domain(parent_state, DOMAIN_BEACON_PROPOSER, compute_epoch_at_slot(block.slot))
+     signing_root = compute_signing_root(block, domain)
+-    if not bls.Verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
++    if not xmss_verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
+         raise GossipReject("invalid proposer signature")
+
+     if is_parent_node_full(store, block):
+         if not is_payload_verified(store, block.parent_root):
+             raise GossipIgnore("parent payload is not verified")
+
      max_blobs = get_blob_parameters(compute_epoch_at_slot(block.slot)).max_blobs_per_block
      if len(bid.blob_kzg_commitments) > max_blobs:
          raise GossipReject("too many blob kzg commitments")
@@ -524,8 +522,6 @@ def validate_beacon_block_gossip(
      if bid.parent_block_root != block.parent_root:
          raise GossipReject("bid's parent does not equal block's parent")
 
-     parent_state = store.block_states[block.parent_root].copy()
-     process_slots(parent_state, block.slot)
      expected_proposer = get_beacon_proposer_index(parent_state)
      if block.proposer_index != expected_proposer:
          raise GossipReject("block proposer_index does not match expected proposer")

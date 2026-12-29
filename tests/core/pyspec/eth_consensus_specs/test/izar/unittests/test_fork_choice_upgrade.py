@@ -349,6 +349,67 @@ def test_payload_attestation_message_gossip_with_heze_head(spec, phases, state):
 @with_phases(phases=[HEZE], other_phases=[IZAR])
 @with_presets([MINIMAL], reason="too slow")
 @spec_test
+@with_config_overrides(
+    {
+        **NO_ORBIT,
+        "CORE_SIZE": CAP,
+        "GLOAS_FORK_EPOCH": 0,
+        "HEZE_FORK_EPOCH": 0,
+        "IZAR_FORK_EPOCH": FORK_EPOCH,
+    }
+)
+@with_state
+@always_bls
+def test_beacon_block_gossip_with_other_proposer_key_on_head_branch(spec, phases, state):
+    """
+    ``validate_beacon_block_gossip`` verifies the first Izar block with the key
+    that its proposer has on the branch of the block. On the branch of the head,
+    the proposer registered again after the finalized slot and got another key.
+    """
+    post_spec, store, _ = setup_heze_store(spec, phases, state)
+    fork_slot = post_spec.compute_start_slot_at_epoch(FORK_EPOCH)
+
+    # Import a Heze block at fork_slot - 1, with core weight keeping it as head
+    heze_state = state.copy()
+    spec.process_slots(heze_state, spec.Slot(fork_slot - 1))
+    heze_signed = _state_transition_and_sign_block_at_slot(spec, heze_state)
+    spec.on_block(store, heze_signed)
+    heze_root = heze_signed.message.hash_tree_root()
+
+    chain_state = state.copy()
+    spec.process_slots(chain_state, fork_slot)
+    chain_state = post_spec.upgrade_to_izar(chain_state)
+    for index in list(post_spec.get_fork_choice_indices(chain_state))[:3]:
+        store.latest_messages[index] = post_spec.LatestMessage(
+            slot=post_spec.Slot(fork_slot - 1), root=heze_root, payload_present=False
+        )
+    assert post_spec.get_head(store).root == heze_root
+
+    # The proposer of the first Izar block registered again in the Heze block
+    proposer_index = post_spec.get_beacon_proposer_index(chain_state)
+    for registration in store.block_states[heze_root].validator_pq_registrations:
+        if registration.validator_index == proposer_index:
+            registration.slot = fork_slot - 1
+    head_state = post_spec.get_head_state(store)
+    proposer = chain_state.validators[proposer_index]
+    assert head_state.validators[proposer_index].pubkey != proposer.pubkey
+
+    # Its Izar block at fork_slot builds on the parent of the Heze block
+    signed = _state_transition_and_sign_block_at_slot(post_spec, chain_state)
+    assert signed.message.proposer_index == proposer_index
+    result, reason = run_validate_gossip(
+        post_spec,
+        seen=get_seen(post_spec),
+        store=store,
+        signed_beacon_block=signed,
+        current_time_ms=post_spec.compute_time_at_slot_ms(store.genesis_time_ms, fork_slot),
+    )
+    assert result == "valid", reason
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@with_presets([MINIMAL], reason="too slow")
+@spec_test
 @with_config_overrides({**NO_ORBIT, "CORE_SIZE": CAP, "IZAR_FORK_EPOCH": FORK_EPOCH})
 @with_state
 def test_beacon_attestation_gossip_for_heze_block(spec, phases, state):
