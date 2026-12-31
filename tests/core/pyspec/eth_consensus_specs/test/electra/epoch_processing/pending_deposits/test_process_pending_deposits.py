@@ -18,10 +18,14 @@ from eth_consensus_specs.test.helpers.constants import (
     IZAR,
     MINIMAL,
 )
-from eth_consensus_specs.test.helpers.deposits import prepare_pending_deposit
-from eth_consensus_specs.test.helpers.epoch_processing import run_epoch_processing_with
+from eth_consensus_specs.test.helpers.deposits import (
+    get_pending_deposit_queue,
+    prepare_pending_deposit,
+)
+from eth_consensus_specs.test.helpers.epoch_processing import (
+    run_epoch_processing_with,
+)
 from eth_consensus_specs.test.helpers.forks import is_post_heze
-from eth_consensus_specs.test.helpers.keys import get_deposit_pubkey
 from eth_consensus_specs.test.helpers.state import (
     advance_finality_to,
     next_epoch_with_full_participation,
@@ -35,7 +39,7 @@ def run_process_pending_deposits(spec, state):
 
 
 def _ensure_enough_churn_to_process_deposits(spec, state):
-    state.deposit_balance_to_consume = sum(d.amount for d in state.pending_deposits)
+    state.deposit_balance_to_consume = sum(d.amount for d in get_pending_deposit_queue(spec, state))
 
 
 def _prepare_eth1_bridge_deprecation(spec, state, eth1_bridge_flags):
@@ -87,9 +91,7 @@ def _check_pending_deposits_induced_new_validators(
         validator_index = pre_validator_count + index
         validator = state.validators[validator_index]
         assert state.balances[validator_index] == deposit.amount
-        assert state.validators[validator_index].pubkey == get_deposit_pubkey(
-            spec, deposit.pubkey, deposit.withdrawal_credentials
-        )
+        assert state.validators[validator_index].pubkey == deposit.pubkey
         # Effective balance is updated after pending deposits by process_effective_balance_updates
         assert validator.effective_balance == spec.Gwei(0)
         assert validator.withdrawal_credentials == deposit.withdrawal_credentials
@@ -99,9 +101,7 @@ def _check_pending_deposits_induced_new_validators(
         validator_index = pre_validator_count + len(eth1_bridge_deposits) + index
         validator = state.validators[validator_index]
         assert state.balances[validator_index] == deposit.amount
-        assert state.validators[validator_index].pubkey == get_deposit_pubkey(
-            spec, deposit.pubkey, deposit.withdrawal_credentials
-        )
+        assert state.validators[validator_index].pubkey == deposit.pubkey
         assert validator.withdrawal_credentials == deposit.withdrawal_credentials
         # Validators induced from deposit requests get instant update of the EB
         assert validator.effective_balance == deposit.amount
@@ -249,14 +249,14 @@ def test_process_pending_deposits_limit_is_reached(spec, state):
 def test_process_pending_deposits_balance_equal_churn(spec, state):
     index = 0
     amount = get_activation_churn_limit(spec, state)
-    state.pending_deposits.append(prepare_pending_deposit(spec, index, amount))
+    get_pending_deposit_queue(spec, state).append(prepare_pending_deposit(spec, index, amount))
     pre_balance = state.balances[index]
 
     yield from run_process_pending_deposits(spec, state)
 
     assert state.balances[index] == pre_balance + amount
     assert state.deposit_balance_to_consume == 0
-    assert state.pending_deposits == spec.PendingDeposits()
+    assert len(get_pending_deposit_queue(spec, state)) == 0
 
 
 @with_electra_and_later
@@ -264,7 +264,7 @@ def test_process_pending_deposits_balance_equal_churn(spec, state):
 def test_process_pending_deposits_balance_above_churn(spec, state):
     index = 0
     amount = get_activation_churn_limit(spec, state) + 1
-    state.pending_deposits.append(prepare_pending_deposit(spec, index, amount))
+    get_pending_deposit_queue(spec, state).append(prepare_pending_deposit(spec, index, amount))
     pre_balance = state.balances[index]
 
     yield from run_process_pending_deposits(spec, state)
@@ -275,7 +275,9 @@ def test_process_pending_deposits_balance_above_churn(spec, state):
     wantedBalanceToConsume = get_activation_churn_limit(spec, state)
     assert state.deposit_balance_to_consume == wantedBalanceToConsume
     # deposit is still in the queue
-    assert list(state.pending_deposits) == [prepare_pending_deposit(spec, index, amount)]
+    assert list(get_pending_deposit_queue(spec, state)) == [
+        prepare_pending_deposit(spec, index, amount)
+    ]
 
 
 @with_electra_and_later
@@ -284,7 +286,7 @@ def test_process_pending_deposits_preexisting_churn(spec, state):
     index = 0
     amount = spec.EFFECTIVE_BALANCE_INCREMENT + 1
     state.deposit_balance_to_consume = 2 * amount
-    state.pending_deposits.append(prepare_pending_deposit(spec, index, amount))
+    get_pending_deposit_queue(spec, state).append(prepare_pending_deposit(spec, index, amount))
     pre_balance = state.balances[index]
 
     yield from run_process_pending_deposits(spec, state)
@@ -294,15 +296,19 @@ def test_process_pending_deposits_preexisting_churn(spec, state):
     # No leftover deposit balance to consume
     assert state.deposit_balance_to_consume == 0
     # queue emptied
-    assert state.pending_deposits == spec.PendingDeposits()
+    assert len(get_pending_deposit_queue(spec, state)) == 0
 
 
 @with_electra_and_later
 @spec_state_test
 def test_process_pending_deposits_multiple_pending_deposits_below_churn(spec, state):
     amount = spec.EFFECTIVE_BALANCE_INCREMENT
-    state.pending_deposits.append(prepare_pending_deposit(spec, validator_index=0, amount=amount))
-    state.pending_deposits.append(prepare_pending_deposit(spec, validator_index=1, amount=amount))
+    get_pending_deposit_queue(spec, state).append(
+        prepare_pending_deposit(spec, validator_index=0, amount=amount)
+    )
+    get_pending_deposit_queue(spec, state).append(
+        prepare_pending_deposit(spec, validator_index=1, amount=amount)
+    )
     pre_balances = state.balances.copy()
 
     yield from run_process_pending_deposits(spec, state)
@@ -311,7 +317,7 @@ def test_process_pending_deposits_multiple_pending_deposits_below_churn(spec, st
         assert state.balances[i] == pre_balances[i] + amount
     # No leftover deposit balance to consume
     assert state.deposit_balance_to_consume == 0
-    assert state.pending_deposits == spec.PendingDeposits()
+    assert len(get_pending_deposit_queue(spec, state)) == 0
 
 
 @with_electra_and_later
@@ -320,7 +326,7 @@ def test_process_pending_deposits_multiple_pending_deposits_above_churn(spec, st
     # set third deposit to be over the churn
     amount = (get_activation_churn_limit(spec, state) // 3) + 1
     for i in [0, 1, 2]:
-        state.pending_deposits.append(
+        get_pending_deposit_queue(spec, state).append(
             prepare_pending_deposit(spec, validator_index=i, amount=amount)
         )
     pre_balances = state.balances.copy()
@@ -334,7 +340,7 @@ def test_process_pending_deposits_multiple_pending_deposits_above_churn(spec, st
     # Only first two subtract from the deposit balance to consume
     assert state.deposit_balance_to_consume == get_activation_churn_limit(spec, state) - 2 * amount
     # third deposit is still in the queue
-    assert list(state.pending_deposits) == [
+    assert list(get_pending_deposit_queue(spec, state)) == [
         prepare_pending_deposit(spec, validator_index=2, amount=amount)
     ]
 
@@ -417,10 +423,10 @@ def test_process_pending_deposits_invalid_signature_consumes_churn(spec, state):
 def test_process_pending_deposits_skipped_deposit_exiting_validator(spec, state):
     index = 0
     amount = spec.MIN_ACTIVATION_BALANCE
-    state.pending_deposits.append(
+    get_pending_deposit_queue(spec, state).append(
         prepare_pending_deposit(spec, validator_index=index, amount=amount)
     )
-    pre_pending_deposits = state.pending_deposits.copy()
+    pre_pending_deposits = get_pending_deposit_queue(spec, state).copy()
     pre_balance = state.balances[index]
     # Initiate the validator's exit
     spec.initiate_validator_exit(state, index)
@@ -432,7 +438,7 @@ def test_process_pending_deposits_skipped_deposit_exiting_validator(spec, state)
     # All deposits either processed or postponed
     assert state.deposit_balance_to_consume == 0
     # The deposit is still in the queue
-    assert state.pending_deposits == pre_pending_deposits
+    assert get_pending_deposit_queue(spec, state) == pre_pending_deposits
 
 
 @with_electra_and_later
@@ -441,13 +447,13 @@ def test_process_pending_deposits_multiple_skipped_deposits_exiting_validators(s
     amount = spec.EFFECTIVE_BALANCE_INCREMENT
     for i in [0, 1, 2]:
         # Append pending deposit for validator i
-        state.pending_deposits.append(
+        get_pending_deposit_queue(spec, state).append(
             prepare_pending_deposit(spec, validator_index=i, amount=amount)
         )
 
         # Initiate the exit of validator i
         spec.initiate_validator_exit(state, i)
-    pre_pending_deposits = state.pending_deposits.copy()
+    pre_pending_deposits = get_pending_deposit_queue(spec, state).copy()
     pre_balances = state.balances.copy()
 
     yield from run_process_pending_deposits(spec, state)
@@ -457,7 +463,7 @@ def test_process_pending_deposits_multiple_skipped_deposits_exiting_validators(s
     # All deposits are postponed, no leftover deposit balance to consume
     assert state.deposit_balance_to_consume == 0
     # All deposits still in the queue, in the same order
-    assert state.pending_deposits == pre_pending_deposits
+    assert get_pending_deposit_queue(spec, state) == pre_pending_deposits
 
 
 @with_electra_and_later
@@ -465,7 +471,7 @@ def test_process_pending_deposits_multiple_skipped_deposits_exiting_validators(s
 def test_process_pending_deposits_multiple_pending_one_skipped(spec, state):
     amount = spec.EFFECTIVE_BALANCE_INCREMENT
     for i in [0, 1, 2]:
-        state.pending_deposits.append(
+        get_pending_deposit_queue(spec, state).append(
             prepare_pending_deposit(spec, validator_index=i, amount=amount)
         )
     pre_balances = state.balances.copy()
@@ -481,7 +487,7 @@ def test_process_pending_deposits_multiple_pending_one_skipped(spec, state):
     # All deposits either processed or postponed
     assert state.deposit_balance_to_consume == 0
     # second deposit is still in the queue
-    assert list(state.pending_deposits) == [
+    assert list(get_pending_deposit_queue(spec, state)) == [
         prepare_pending_deposit(spec, validator_index=1, amount=amount)
     ]
 
@@ -493,10 +499,12 @@ def test_process_pending_deposits_mixture_of_skipped_and_above_churn(spec, state
     amount2 = spec.MAX_EFFECTIVE_BALANCE_ELECTRA
     # First two validators have small deposit, third validators a large one
     for i in [0, 1]:
-        state.pending_deposits.append(
+        get_pending_deposit_queue(spec, state).append(
             prepare_pending_deposit(spec, validator_index=i, amount=amount1)
         )
-    state.pending_deposits.append(prepare_pending_deposit(spec, validator_index=2, amount=amount2))
+    get_pending_deposit_queue(spec, state).append(
+        prepare_pending_deposit(spec, validator_index=2, amount=amount2)
+    )
     pre_balances = state.balances.copy()
     # Initiate the second validator's exit
     spec.initiate_validator_exit(state, 1)
@@ -513,7 +521,7 @@ def test_process_pending_deposits_mixture_of_skipped_and_above_churn(spec, state
     wanted_balance = get_activation_churn_limit(spec, state) - amount1
     assert state.deposit_balance_to_consume == wanted_balance
     # second and third deposit still in the queue
-    assert list(state.pending_deposits) == [
+    assert list(get_pending_deposit_queue(spec, state)) == [
         prepare_pending_deposit(spec, validator_index=2, amount=amount2),
         prepare_pending_deposit(spec, validator_index=1, amount=amount1),
     ]
@@ -550,7 +558,7 @@ def test_process_pending_deposits_withdrawable_validator(spec, state):
 def test_process_pending_deposits_withdrawable_validator_not_churned(spec, state):
     amount = spec.MAX_EFFECTIVE_BALANCE_ELECTRA
     for i in [0, 1]:
-        state.pending_deposits.append(
+        get_pending_deposit_queue(spec, state).append(
             prepare_pending_deposit(spec, validator_index=i, amount=amount)
         )
     pre_balances = state.balances.copy()
@@ -571,7 +579,7 @@ def test_process_pending_deposits_withdrawable_validator_not_churned(spec, state
     # First deposit does not consume any.
     wanted_limit = get_activation_churn_limit(spec, state)
     assert state.deposit_balance_to_consume == wanted_limit
-    assert list(state.pending_deposits) == [
+    assert list(get_pending_deposit_queue(spec, state)) == [
         prepare_pending_deposit(spec, validator_index=1, amount=amount)
     ]
 
@@ -587,11 +595,11 @@ def test_process_pending_deposits_withdrawable_validator_not_churned(spec, state
 def test_process_pending_deposits_scaled_churn(spec, state):
     index = 0
     amount = get_activation_churn_limit(spec, state)
-    state.pending_deposits.append(prepare_pending_deposit(spec, index, amount))
+    get_pending_deposit_queue(spec, state).append(prepare_pending_deposit(spec, index, amount))
     pre_balance = state.balances[index]
 
     yield from run_process_pending_deposits(spec, state)
 
     assert state.balances[index] == pre_balance + amount
     assert state.deposit_balance_to_consume == 0
-    assert state.pending_deposits == spec.PendingDeposits()
+    assert len(get_pending_deposit_queue(spec, state)) == 0

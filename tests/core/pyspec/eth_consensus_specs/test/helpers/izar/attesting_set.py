@@ -11,9 +11,12 @@ NO_ORBIT = {"ORBIT_SIZE": 0}
 def fixed_churn(eth):
     """
     Config for a core entry churn of ``eth`` ETH per epoch, whatever the stake:
-    the exit churn's floor, with a quotient that makes the stake's share zero.
+    the churn floor, with a quotient that makes the stake's share zero.
     """
-    return {"CHURN_LIMIT_QUOTIENT_GLOAS": 2**40, "MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA": eth * 10**9}
+    return {
+        "CORE_ENTRY_CHURN_LIMIT_QUOTIENT": 2**40,
+        "MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA": eth * 10**9,
+    }
 
 
 # A 40 ETH entrant displacing a 32 ETH validator: 40 + 2 * 32
@@ -77,13 +80,14 @@ def remove_from_attesting_sets(spec, state, index):
         )
 
 
-def move_core_to_orbit(spec, state, indices):
+def move_core_to_orbit(spec, state, indices, epoch=None):
     """
-    Move ``indices`` from the core of the current epoch to its orbit, each of
-    them a candidate of its own. The committees are drawn from the whole
-    attesting set, so they stay as they are.
+    Move ``indices`` from the core of ``epoch``, by default the current one, to
+    its orbit, each of them a candidate of its own. The committees are drawn
+    from the whole attesting set, so they stay as they are.
     """
-    epoch = spec.get_current_epoch(state)
+    if epoch is None:
+        epoch = spec.get_current_epoch(state)
     attesting_set = spec.get_attesting_set(state, epoch)
     assert set(indices) <= set(attesting_set.core)
     orbit = sorted({*attesting_set.orbit, *indices})
@@ -93,6 +97,28 @@ def move_core_to_orbit(spec, state, indices):
         orbit=orbit,
         orbit_candidate_count=len(orbit),
     )
+
+
+def move_half_of_core_to_orbit(spec, state):
+    """
+    Move every other validator of the core of the current epoch to its orbit,
+    and return the stake of the core, which is then half of the stake of the
+    attesting set. Leave a quarter of the core of the previous epoch and three
+    quarters of the core of the next one, so that the three differ in stake.
+    """
+    epoch = spec.get_current_epoch(state)
+    assert epoch > spec.GENESIS_EPOCH
+    previous_core = get_core(spec, state, epoch - 1)
+    core = get_core(spec, state, epoch)
+    next_core = get_core(spec, state, epoch + 1)
+    assert len(core) % 4 == 0
+    assert previous_core == core == next_core
+    move_core_to_orbit(spec, state, set(core) - set(core[::4]), epoch - 1)
+    move_core_to_orbit(spec, state, core[1::2])
+    move_core_to_orbit(spec, state, core[3::4], epoch + 1)
+    core_stake = sum(int(state.validators[index].effective_balance) for index in core[::2])
+    assert 2 * core_stake == int(spec.get_total_active_balance(state))
+    return core_stake
 
 
 def move_outside_attesting_set(spec, state, index, registered=True):
@@ -106,6 +132,7 @@ def move_outside_attesting_set(spec, state, index, registered=True):
     validator.execution_address = ADDRESS
     remove_from_attesting_sets(spec, state, index)
     if not registered:
+        validator.version = spec.ETH1_VALIDATOR_VERSION
         validator.pubkey = spec.compute_legacy_xmss_pubkey(pubkeys[index])
         validator.vrf_root = spec.VRFRoot()
     epoch = spec.get_current_epoch(state)
@@ -140,15 +167,12 @@ def set_previous_participation(spec, state, participants):
 
 
 def prepare_xmss_deposit(spec, key_index, eth):
-    """
-    A pending deposit for a new validator named by ``XMSS_DEPOSIT_PREFIX`` and
-    the XMSS public key at ``key_index``, with its VRF root in the first 40
-    bytes of the signature field, and no sweep threshold requested.
-    """
-    return spec.PendingDeposit(
-        pubkey=spec.BLSPubkey(spec.XMSS_DEPOSIT_PREFIX + xmss_pubkeys[key_index]),
-        withdrawal_credentials=b"\x02" + b"\x00" * 11 + ADDRESS,
+    """Build a native Izar pending deposit for the given test key."""
+    return spec.PendingValidatorDeposit(
+        pubkey=xmss_pubkeys[key_index],
+        vrf_root=get_vrf_root(key_index),
+        execution_address=ADDRESS,
+        max_effective_balance=spec.MAX_EFFECTIVE_BALANCE_IZAR,
         amount=eth * spec.EFFECTIVE_BALANCE_INCREMENT,
-        signature=spec.BLSSignature(get_vrf_root(key_index) + b"\x00" * 56),
         slot=spec.GENESIS_SLOT,
     )
