@@ -289,18 +289,12 @@ def run_fork_test(post_spec, pre_state):
             assert post_validator.exit_epoch == pre_validator.exit_epoch
             assert post_validator.withdrawable_epoch == pre_validator.withdrawable_epoch
         else:
-            # Exited at the fork, and withdrawable after the delay unless due
-            # later
+            # Exited at the fork, and withdrawable after the delay
             delayed_epoch = (
                 fork_epoch + post_spec.config.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY
             )
             assert post_validator.exit_epoch == min(pre_validator.exit_epoch, fork_epoch)
-            if pre_validator.exit_epoch == post_spec.FAR_FUTURE_EPOCH:
-                assert post_validator.withdrawable_epoch == delayed_epoch
-            else:
-                assert post_validator.withdrawable_epoch == max(
-                    pre_validator.withdrawable_epoch, delayed_epoch
-                )
+            assert post_validator.withdrawable_epoch == delayed_epoch
 
     # Every proposer of the upgrade epoch and the next is registered and active
     # then
@@ -315,9 +309,12 @@ def run_fork_test(post_spec, pre_state):
 
     # The core of the fork epoch is its largest candidates that are not
     # exiting, up to the cap, by effective balance, largest first, ties by the
-    # epoch's tie-break (see ``core_tie_rank``), sorted by validator index, and
-    # the next epoch keeps it. The orbit of each epoch is drawn from the other
+    # tie-break of ``INITIAL_CORE_SEED_EPOCH``, or of the fork epoch if that is
+    # earlier (see ``core_tie_rank``), sorted by validator index, and the next
+    # epoch keeps it. The orbit of each epoch is drawn from the other
     # candidates.
+    seed_epoch = min(fork_epoch, post_spec.config.INITIAL_CORE_SEED_EPOCH)
+
     def get_candidates(epoch):
         return [
             index
@@ -333,7 +330,7 @@ def run_fork_test(post_spec, pre_state):
         ),
         key=lambda index: (
             -int(post_state.validators[index].effective_balance),
-            core_tie_rank(post_spec, post_state, fork_epoch, index),
+            core_tie_rank(post_spec, post_state, seed_epoch, index),
             index,
         ),
     )[: int(post_spec.config.CORE_SIZE)]
@@ -345,6 +342,8 @@ def run_fork_test(post_spec, pre_state):
         assert attesting_set.orbit_candidate_count == len(others)
         assert set(attesting_set.orbit) <= others
         assert len(attesting_set.orbit) == min(len(others), post_spec.config.ORBIT_SIZE)
+        orbit = post_spec.compute_orbit_indices(post_state, epoch, sorted(others))
+        assert list(attesting_set.orbit) == list(orbit)
 
     # The epoch before the upgrade keeps the first members of each committee;
     # the upgrade epoch and the next are drawn from the upgraded state
@@ -389,9 +388,9 @@ def advance_to_fork(spec, state):
 
 def core_tie_rank(spec, state, epoch, index):
     """
-    The core-entry tie-break of the validator at ``index`` for ``epoch``,
-    lowest first: the first 8 bytes of SHA-256 of the epoch's orbit seed and
-    the index, little-endian.
+    The core-entry tie-break of the validator at ``index`` with the orbit seed
+    of ``epoch``, lowest first: the first 8 bytes of SHA-256 of the seed and the
+    index, little-endian.
     """
     seed = bytes(spec.get_seed(state, epoch, spec.DOMAIN_ORBIT))
     digest = hashlib.sha256(seed + int(index).to_bytes(8, "little")).digest()

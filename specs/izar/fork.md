@@ -38,10 +38,14 @@ This document describes the process of the Izar upgrade.
 
 Warning: this configuration is not definitive.
 
-| Name                | Value                                 |
-| ------------------- | ------------------------------------- |
-| `IZAR_FORK_VERSION` | `Version("0x09000000")`               |
-| `IZAR_FORK_EPOCH`   | `Epoch(18446744073709551615)` **TBD** |
+| Name                      | Value                                 |
+| ------------------------- | ------------------------------------- |
+| `IZAR_FORK_VERSION`       | `Version("0x09000000")`               |
+| `IZAR_FORK_EPOCH`         | `Epoch(18446744073709551615)` **TBD** |
+| `INITIAL_CORE_SEED_EPOCH` | `Epoch(18446744073709551615)` **TBD** |
+
+*Note*: `INITIAL_CORE_SEED_EPOCH` is the epoch whose seed breaks ties in the
+first core, see `initialize_attesting_sets`.
 
 ## Helpers
 
@@ -271,8 +275,8 @@ the upgrade epoch and becomes withdrawable
 *Note*: If a non-slashed legacy validator has already initiated an exit, the
 upgrade brings any later exit forward to the upgrade epoch without releasing
 exit churn already consumed. The same withdrawal delay applies unless the
-validator was already withdrawable before the upgrade. A later withdrawal date
-is preserved.
+validator was already withdrawable before the upgrade, so a validator in the
+exit queue is not withdrawable later than one that never initiated an exit.
 
 *Note*: A slashed legacy validator keeps its exit and withdrawable epochs so
 that `process_slashings` applies its penalty on schedule.
@@ -291,14 +295,9 @@ def initiate_legacy_validator_exits(pre: heze.BeaconState, post: BeaconState) ->
         if pre_validator.withdrawable_epoch < current_epoch:
             continue
 
-        if pre_validator.exit_epoch == FAR_FUTURE_EPOCH:
+        if pre_validator.exit_epoch > current_epoch:
             post_validator.exit_epoch = current_epoch
-            post_validator.withdrawable_epoch = withdrawable_epoch
-        else:
-            if pre_validator.exit_epoch > current_epoch:
-                post_validator.exit_epoch = current_epoch
-            if pre_validator.withdrawable_epoch < withdrawable_epoch:
-                post_validator.withdrawable_epoch = withdrawable_epoch
+        post_validator.withdrawable_epoch = withdrawable_epoch
 ```
 
 #### New `process_legacy_partial_withdrawals`
@@ -328,6 +327,13 @@ with no entry budget, and the next epoch keeps that core. Attesting sets have
 needs at least `SLOTS_PER_EPOCH` active, unslashed candidates, so that each
 slot's committees can draw a PTC.
 
+*Note*: The first core breaks ties in effective balance with the seed of
+`INITIAL_CORE_SEED_EPOCH`, which is the same on all branches that finalized that
+epoch. If that epoch is more than `EPOCHS_PER_HISTORICAL_VECTOR - 3` epochs
+before the upgrade, the RANDAO mix of that seed has been overwritten, and
+branches can break ties differently. If it is not before the upgrade, the seed
+is that of the upgrade epoch.
+
 ```python
 def initialize_attesting_sets(state: BeaconState) -> None:
     """
@@ -349,7 +355,7 @@ def initialize_attesting_sets(state: BeaconState) -> None:
         if state.validators[index].exit_epoch == FAR_FUTURE_EPOCH:
             core_candidates.append(index)
 
-    rank = lambda index: get_core_rank(state, epoch, index)
+    rank = lambda index: get_core_rank(state, min(epoch, INITIAL_CORE_SEED_EPOCH), index)
     ranked_core_candidates = sorted(core_candidates, key=rank)
     core = sorted(ranked_core_candidates[:CORE_SIZE])
 
