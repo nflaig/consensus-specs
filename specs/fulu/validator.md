@@ -19,6 +19,7 @@
   - [Block and sidecar proposal](#block-and-sidecar-proposal)
     - [Constructing the `BeaconBlockBody`](#constructing-the-beaconblockbody)
       - [Eth1 data](#eth1-data)
+      - [Attester slashings](#attester-slashings)
       - [Deposits](#deposits)
     - [Constructing the `DataColumnSidecar`s](#constructing-the-datacolumnsidecars)
       - [`get_data_column_sidecars`](#get_data_column_sidecars)
@@ -196,6 +197,13 @@ progressively lower values as the backfill process advances.
 An honest block proposer sets `block.body.eth1_data = state.eth1_data`.
 
 *Note*: The `Eth1Data` polling mechanism is no longer needed.
+
+##### Attester slashings
+
+*[Modified in Fulu:EIP8560]*
+
+From `ATTESTER_SLASHINGS_DISABLED_EPOCH`, attester slashings are disabled, so
+proposers MUST NOT include them in blocks.
 
 ##### Deposits
 
