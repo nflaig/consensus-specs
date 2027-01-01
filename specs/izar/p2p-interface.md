@@ -22,7 +22,6 @@
       - [Removed `beacon_aggregate_and_proof`](#removed-beacon_aggregate_and_proof)
       - [Removed `voluntary_exit`](#removed-voluntary_exit)
       - [Modified `proposer_slashing`](#modified-proposer_slashing)
-      - [Modified `attester_slashing`](#modified-attester_slashing)
       - [Removed `sync_committee_contribution_and_proof`](#removed-sync_committee_contribution_and_proof)
       - [Removed `bls_to_execution_change`](#removed-bls_to_execution_change)
       - [Modified `payload_attestation_message`](#modified-payload_attestation_message)
@@ -299,7 +298,7 @@ bit 0 only.
 
 ### Topics and messages
 
-*[Modified in Izar:EIP8390:EIP8530:EIP8558:EIP8560]*
+*[Modified in Izar:EIP8390:EIP8530:EIP8558]*
 
 Topics follow the same specification as in prior upgrades. Every topic whose
 message holds a validator or builder signature is updated to the modified type,
@@ -312,13 +311,12 @@ which carries an XMSS signature instead.
 
 ##### Modified `beacon_block`
 
-*[Modified in Izar:EIP8530:EIP8558:EIP8560]*
+*[Modified in Izar:EIP8530:EIP8558]*
 
-*Note*: Attester slashings are enabled again. No SSZ type bounds the signatures
-of a block, so the topic checks them after decoding with
-`has_valid_signature_counts`, as block processing does. That function counts
-attesters, not signatures, so the topic also requires one signature for each
-attester.
+*Note*: No SSZ type bounds the signatures of a block, so the topic checks them
+after decoding with `has_valid_signature_counts`, as block processing does. That
+function counts attesters, not signatures, so the topic also requires one
+signature for each attester.
 
 ```python
 def validate_beacon_block_gossip(
@@ -338,6 +336,11 @@ def validate_beacon_block_gossip(
     proposer_slot_key = (block.slot, block.proposer_index)
     if proposer_slot_key in seen.proposer_slots:
         raise GossipIgnore("block is not the first valid block for this slot and proposer")
+
+    # [REJECT] The block contains no attester slashings
+    if compute_epoch_at_slot(block.slot) >= ATTESTER_SLASHINGS_DISABLED_EPOCH:
+        if len(block.body.attester_slashings) > 0:
+            raise GossipReject("block contains attester slashings")
 
     # [IGNORE] The block is not from a future slot
     # (MAY be queued for processing at the appropriate slot)
@@ -361,17 +364,6 @@ def validate_beacon_block_gossip(
     for attestation in block.body.attestations:
         if len(attestation.signature) != get_set_bit_count(attestation.aggregation_bits):
             raise GossipReject("attestation has the wrong number of signatures")
-
-    # [New in Izar:EIP8558]
-    # [REJECT] Each attester slashing has one signature for each attesting index
-    for attester_slashing in block.body.attester_slashings:
-        attestation_1 = attester_slashing.attestation_1
-        attestation_2 = attester_slashing.attestation_2
-        for number, indexed_attestation in enumerate((attestation_1, attestation_2), start=1):
-            if len(indexed_attestation.signature) != len(indexed_attestation.attesting_indices):
-                raise GossipReject(
-                    f"attester slashing attestation {number} has the wrong number of signatures"
-                )
 
     # [IGNORE] The block's parent has been seen (via gossip or non-gossip sources)
     # (MAY be queued until parent is retrieved)
@@ -459,10 +451,10 @@ def validate_beacon_block_gossip(
      if proposer_slot_key in seen.proposer_slots:
          raise GossipIgnore("block is not the first valid block for this slot and proposer")
 
--    if compute_epoch_at_slot(block.slot) >= ATTESTER_SLASHINGS_DISABLED_EPOCH:
--        if len(block.body.attester_slashings) > 0:
--            raise GossipReject("block contains attester slashings")
--
+     if compute_epoch_at_slot(block.slot) >= ATTESTER_SLASHINGS_DISABLED_EPOCH:
+         if len(block.body.attester_slashings) > 0:
+             raise GossipReject("block contains attester slashings")
+
      if is_future_slot(store, block.slot, current_time_ms):
          raise GossipIgnore("block is from a future slot")
 
@@ -476,15 +468,6 @@ def validate_beacon_block_gossip(
 +    for attestation in block.body.attestations:
 +        if len(attestation.signature) != get_set_bit_count(attestation.aggregation_bits):
 +            raise GossipReject("attestation has the wrong number of signatures")
-+
-+    for attester_slashing in block.body.attester_slashings:
-+        attestation_1 = attester_slashing.attestation_1
-+        attestation_2 = attester_slashing.attestation_2
-+        for number, indexed_attestation in enumerate((attestation_1, attestation_2), start=1):
-+            if len(indexed_attestation.signature) != len(indexed_attestation.attesting_indices):
-+                raise GossipReject(
-+                    f"attester slashing attestation {number} has the wrong number of signatures"
-+                )
 +
      if block.parent_root not in store.blocks:
          raise GossipIgnore("block's parent has not been seen")
@@ -666,190 +649,6 @@ def validate_proposer_slashing_gossip(
 
 </details>
 
-##### Modified `attester_slashing`
-
-*[Modified in Izar:EIP8530:EIP8558:EIP8560]*
-
-*Note*: Attester slashings are enabled again. The topic rejects an attester
-slashing with more than `MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK` signatures,
-which no block could include, see
-[Attester slashings](./validator.md#attester-slashings).
-
-```python
-def validate_attester_slashing_gossip(
-    seen: Seen,
-    store: Store,
-    attester_slashing: AttesterSlashing,
-    current_time_ms: Uint64,
-) -> None:
-    """
-    Validate an AttesterSlashing for gossip propagation.
-    Raises GossipIgnore or GossipReject on validation failure.
-    """
-    # [Modified in Izar:EIP8560]
-    # [IGNORE] Attester slashings are not disabled in the current epoch
-    if not is_future_epoch(store, ATTESTER_SLASHINGS_DISABLED_EPOCH, current_time_ms):
-        if is_future_epoch(store, IZAR_FORK_EPOCH, current_time_ms):
-            raise GossipIgnore("attester slashings are disabled")
-
-    attestation_1 = attester_slashing.attestation_1
-    attestation_2 = attester_slashing.attestation_2
-
-    attesting_indices_1 = set(attestation_1.attesting_indices)
-    attesting_indices_2 = set(attestation_2.attesting_indices)
-    slashable_indices = attesting_indices_1.intersection(attesting_indices_2)
-
-    # [New in Izar:EIP8558]
-    # [REJECT] The attester slashing carries no more signatures than a block can
-    if (
-        len(attestation_1.attesting_indices) + len(attestation_2.attesting_indices)
-        > MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
-    ):
-        raise GossipReject("too many attester slashing signatures")
-
-    # [IGNORE] At least one index in the intersection has not yet been seen
-    new_indices = slashable_indices.difference(seen.attester_slashing_indices)
-    if len(new_indices) == 0:
-        raise GossipIgnore("all attester slashing indices already seen")
-
-    # [REJECT] The attestation data is slashable (double vote or surround vote)
-    if not is_slashable_attestation_data(attestation_1.data, attestation_2.data):
-        raise GossipReject("attestation data is not slashable")
-
-    # [Modified in Izar:EIP8530]
-    state = get_head_state(store)
-
-    # [REJECT] All validator indices in the first indexed attestation are valid
-    if any(index >= len(state.validators) for index in attestation_1.attesting_indices):
-        raise GossipReject("validator index out of range in indexed attestation 1")
-
-    # [REJECT] All validator indices in the second indexed attestation are valid
-    if any(index >= len(state.validators) for index in attestation_2.attesting_indices):
-        raise GossipReject("validator index out of range in indexed attestation 2")
-
-    for number, indexed_attestation in enumerate((attestation_1, attestation_2), start=1):
-        indices = indexed_attestation.attesting_indices
-
-        # [New in Izar:EIP8558]
-        # [REJECT] The indexed attestation has at least one index
-        if len(indices) == 0:
-            raise GossipReject(f"indexed attestation {number} has no indices")
-
-        # [New in Izar:EIP8558]
-        # [REJECT] The indexed attestation indices are sorted and unique
-        if list(indices) != sorted(set(indices)):
-            raise GossipReject(f"indexed attestation {number} indices are not sorted and unique")
-
-        # [New in Izar:EIP8558]
-        # [REJECT] The indexed attestation has one signature for each index
-        if len(indexed_attestation.signature) != len(indices):
-            raise GossipReject(f"indexed attestation {number} has the wrong number of signatures")
-
-    # [REJECT] At least one validator in the intersection is slashable
-    slashable_any = False
-    current_epoch = get_current_epoch(state)
-    for index in slashable_indices:
-        if is_slashable_validator(state.validators[index], current_epoch):
-            slashable_any = True
-            break
-    if not slashable_any:
-        raise GossipReject("no slashable validators in intersection")
-
-    # [Modified in Izar:EIP8558]
-    # [REJECT] Both indexed attestations have valid signatures
-    if not is_valid_indexed_attestation(state, attestation_1):
-        raise GossipReject("invalid indexed attestation 1")
-    if not is_valid_indexed_attestation(state, attestation_2):
-        raise GossipReject("invalid indexed attestation 2")
-
-    # Mark these indices as seen
-    seen.attester_slashing_indices.update(slashable_indices)
-```
-
-<details>
-<summary>Diff from Fulu</summary>
-
-```diff
- def validate_attester_slashing_gossip(
-     seen: Seen,
-     store: Store,
-     attester_slashing: AttesterSlashing,
-     current_time_ms: Uint64,
- ) -> None:
-     """
-     Validate an AttesterSlashing for gossip propagation.
-     Raises GossipIgnore or GossipReject on validation failure.
-     """
-     if not is_future_epoch(store, ATTESTER_SLASHINGS_DISABLED_EPOCH, current_time_ms):
--        raise GossipIgnore("attester slashings are disabled")
-+        if is_future_epoch(store, IZAR_FORK_EPOCH, current_time_ms):
-+            raise GossipIgnore("attester slashings are disabled")
-
-     attestation_1 = attester_slashing.attestation_1
-     attestation_2 = attester_slashing.attestation_2
-
-     attesting_indices_1 = set(attestation_1.attesting_indices)
-     attesting_indices_2 = set(attestation_2.attesting_indices)
-     slashable_indices = attesting_indices_1.intersection(attesting_indices_2)
-
-+    if (
-+        len(attestation_1.attesting_indices) + len(attestation_2.attesting_indices)
-+        > MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
-+    ):
-+        raise GossipReject("too many attester slashing signatures")
-+
-     new_indices = slashable_indices.difference(seen.attester_slashing_indices)
-     if len(new_indices) == 0:
-         raise GossipIgnore("all attester slashing indices already seen")
-
-     if not is_slashable_attestation_data(attestation_1.data, attestation_2.data):
-         raise GossipReject("attestation data is not slashable")
-
--    state = store.block_states[get_head(store).root]
-+    state = get_head_state(store)
-
-     if any(index >= len(state.validators) for index in attestation_1.attesting_indices):
-         raise GossipReject("validator index out of range in indexed attestation 1")
-
--    if not is_valid_indexed_attestation(state, attestation_1):
--        raise GossipReject("invalid indexed attestation 1")
--
-     if any(index >= len(state.validators) for index in attestation_2.attesting_indices):
-         raise GossipReject("validator index out of range in indexed attestation 2")
-
--    if not is_valid_indexed_attestation(state, attestation_2):
--        raise GossipReject("invalid indexed attestation 2")
-+    for number, indexed_attestation in enumerate((attestation_1, attestation_2), start=1):
-+        indices = indexed_attestation.attesting_indices
-+
-+        if len(indices) == 0:
-+            raise GossipReject(f"indexed attestation {number} has no indices")
-+
-+        if list(indices) != sorted(set(indices)):
-+            raise GossipReject(f"indexed attestation {number} indices are not sorted and unique")
-+
-+        if len(indexed_attestation.signature) != len(indices):
-+            raise GossipReject(f"indexed attestation {number} has the wrong number of signatures")
-
-     slashable_any = False
-     current_epoch = get_current_epoch(state)
-     for index in slashable_indices:
-         if is_slashable_validator(state.validators[index], current_epoch):
-             slashable_any = True
-             break
-     if not slashable_any:
-         raise GossipReject("no slashable validators in intersection")
-
-+    if not is_valid_indexed_attestation(state, attestation_1):
-+        raise GossipReject("invalid indexed attestation 1")
-+    if not is_valid_indexed_attestation(state, attestation_2):
-+        raise GossipReject("invalid indexed attestation 2")
-+
-     seen.attester_slashing_indices.update(slashable_indices)
-```
-
-</details>
-
 ##### Removed `sync_committee_contribution_and_proof`
 
 *[Modified in Izar:EIP8390]*
@@ -907,8 +706,7 @@ def validate_payload_attestation_message_gossip(
     if store.blocks[data.beacon_block_root].slot != data.slot:
         raise GossipIgnore("payload attestation's block is not at the assigned slot")
 
-    # [Modified in Izar:EIP8530]
-    state = get_head_state(store)
+    state = store.block_states[data.beacon_block_root]
 
     # [REJECT] The validator index is valid
     if validator_index >= len(state.validators):
@@ -968,8 +766,7 @@ def validate_payload_attestation_message_gossip(
      if store.blocks[data.beacon_block_root].slot != data.slot:
          raise GossipIgnore("payload attestation's block is not at the assigned slot")
 
--    state = store.block_states[get_head(store).root]
-+    state = get_head_state(store)
+     state = store.block_states[data.beacon_block_root]
 
      if validator_index >= len(state.validators):
          raise GossipReject("validator index out of range")
@@ -1068,12 +865,16 @@ def validate_execution_payload_bid_gossip(
     if bid.fee_recipient != proposer_preferences.fee_recipient:
         raise GossipIgnore("bid's fee recipient does not match the proposer's preference")
 
-    # [IGNORE] The bid's parent block hash is the hash of a known execution payload
-    if bid.parent_block_hash not in seen.execution_payloads:
-        raise GossipIgnore("bid's parent block hash is not a known execution payload")
+    payloads: dict[Hash32, ExecutionPayload] = {}
+    for envelope in store.payloads.values():
+        payloads[envelope.payload.block_hash] = envelope.payload
+
+    # [IGNORE] The bid's parent block hash is the hash of a verified execution payload
+    if bid.parent_block_hash not in payloads:
+        raise GossipIgnore("bid's parent block hash is not a verified execution payload")
 
     # [IGNORE] The bid's gas limit is compatible with the proposer's target gas limit
-    parent_gas_limit = seen.execution_payloads[bid.parent_block_hash].gas_limit
+    parent_gas_limit = payloads[bid.parent_block_hash].gas_limit
     if not is_gas_limit_target_compatible(
         parent_gas_limit, bid.gas_limit, proposer_preferences.target_gas_limit
     ):
@@ -1196,10 +997,14 @@ def validate_execution_payload_bid_gossip(
      if bid.fee_recipient != proposer_preferences.fee_recipient:
          raise GossipIgnore("bid's fee recipient does not match the proposer's preference")
 
-     if bid.parent_block_hash not in seen.execution_payloads:
-         raise GossipIgnore("bid's parent block hash is not a known execution payload")
+     payloads: dict[Hash32, ExecutionPayload] = {}
+     for envelope in store.payloads.values():
+         payloads[envelope.payload.block_hash] = envelope.payload
 
-     parent_gas_limit = seen.execution_payloads[bid.parent_block_hash].gas_limit
+     if bid.parent_block_hash not in payloads:
+         raise GossipIgnore("bid's parent block hash is not a verified execution payload")
+
+     parent_gas_limit = payloads[bid.parent_block_hash].gas_limit
      if not is_gas_limit_target_compatible(
          parent_gas_limit, bid.gas_limit, proposer_preferences.target_gas_limit
      ):
@@ -1411,8 +1216,9 @@ def validate_proposer_preferences_gossip(
 
 *[Modified in Izar:EIP8530:EIP8558]*
 
-Committees are read from the head state processed to the target epoch, since a
-state holds only three epochs of attesting sets.
+*Note*: A state holds only three epochs of attesting sets, so an attestation is
+ignored if the attested block's state no longer holds the set of the target
+epoch.
 
 ```python
 def validate_beacon_attestation_gossip(
@@ -1451,8 +1257,6 @@ def validate_beacon_attestation_gossip(
     if block_root not in store.block_states:
         raise GossipReject("block being voted for failed validation")
 
-    # [Modified in Izar:EIP8558]
-    # The epoch checks come before any committee is read
     # [IGNORE] The attestation's slot is not from a future slot
     # (MAY be queued for processing at the appropriate slot)
     if is_future_slot(store, data.slot, current_time_ms):
@@ -1472,13 +1276,12 @@ def validate_beacon_attestation_gossip(
     if target_epoch < IZAR_FORK_EPOCH:
         raise GossipIgnore("attestation epoch is before the izar upgrade")
 
-    # [Modified in Izar:EIP8530:EIP8558]
-    # The committees of the target epoch, from the head state processed to it
-    state = store.block_states[get_head(store).root]
-    # [IGNORE] The head state holds the attesting set of the target epoch: the
-    # clock disparity admits a target two epochs before the head state's
+    state = store.block_states[block_root]
+
+    # [New in Izar:EIP8558]
+    # [IGNORE] The attested block's state holds the attesting set of the target epoch
     if target_epoch + 1 < get_current_epoch(state):
-        raise GossipIgnore("attestation epoch is older than the head state's previous epoch")
+        raise GossipIgnore("attestation epoch is older than the attested block's previous epoch")
     if get_current_epoch(state) < target_epoch:
         state = state.copy()
         process_slots(state, compute_start_slot_at_epoch(target_epoch))
@@ -1561,25 +1364,26 @@ def validate_beacon_attestation_gossip(
      if block_root not in store.block_states:
          raise GossipReject("block being voted for failed validation")
 
-+    if is_future_slot(store, data.slot, current_time_ms):
-+        raise GossipIgnore("attestation slot is from a future slot")
-+
-+    attestation_epoch = compute_epoch_at_slot(data.slot)
-+    if not is_current_or_previous_epoch(store, attestation_epoch, current_time_ms):
-+        raise GossipIgnore("attestation epoch is not current or previous epoch")
-+
-+    if target_epoch != compute_epoch_at_slot(data.slot):
-+        raise GossipReject("attestation epoch does not match target epoch")
-+
+     if is_future_slot(store, data.slot, current_time_ms):
+         raise GossipIgnore("attestation slot is from a future slot")
+
+     attestation_epoch = compute_epoch_at_slot(data.slot)
+     if not is_current_or_previous_epoch(store, attestation_epoch, current_time_ms):
+         raise GossipIgnore("attestation epoch is not current or previous epoch")
+
+     if target_epoch != compute_epoch_at_slot(data.slot):
+         raise GossipReject("attestation epoch does not match target epoch")
+
 +    if target_epoch < IZAR_FORK_EPOCH:
 +        raise GossipIgnore("attestation epoch is before the izar upgrade")
 +
-     state = store.block_states[get_head(store).root]
+     state = store.block_states[block_root]
++
 +    if target_epoch + 1 < get_current_epoch(state):
-+        raise GossipIgnore("attestation epoch is older than the head state's previous epoch")
-+    if get_current_epoch(state) < target_epoch:
-+        state = state.copy()
-+        process_slots(state, compute_start_slot_at_epoch(target_epoch))
++        raise GossipIgnore("attestation epoch is older than the attested block's previous epoch")
+     if get_current_epoch(state) < target_epoch:
+         state = state.copy()
+         process_slots(state, compute_start_slot_at_epoch(target_epoch))
 
      committees_per_slot = get_committee_count_per_slot(state, target_epoch)
      if committee_index >= committees_per_slot:
@@ -1591,16 +1395,6 @@ def validate_beacon_attestation_gossip(
      if expected_subnet != subnet_id:
          raise GossipReject("attestation is for wrong subnet")
 
--    if is_future_slot(store, data.slot, current_time_ms):
--        raise GossipIgnore("attestation slot is from a future slot")
--
--    attestation_epoch = compute_epoch_at_slot(data.slot)
--    if not is_current_or_previous_epoch(store, attestation_epoch, current_time_ms):
--        raise GossipIgnore("attestation epoch is not current or previous epoch")
--
--    if target_epoch != compute_epoch_at_slot(data.slot):
--        raise GossipReject("attestation epoch does not match target epoch")
--
      committee = get_beacon_committee(state, data.slot, committee_index)
      if attester_index not in committee:
          raise GossipReject("attester is not a member of the committee")

@@ -3,16 +3,26 @@ from typing import get_origin, get_type_hints
 
 from eth_utils import encode_hex
 
-from eth_consensus_specs.test.context import expect_assertion_error
+from eth_consensus_specs.test.context import (
+    expect_assertion_error,
+    get_copy_of_spec,
+    spec_with_config_overrides,
+)
+from eth_consensus_specs.test.helpers.attestations import (
+    get_valid_attestations_for_block_at_slot,
+)
 from eth_consensus_specs.test.helpers.block import (
+    build_empty_block,
     build_empty_block_for_next_slot,
     sign_block,
 )
+from eth_consensus_specs.test.helpers.constants import TESTGEN_FORKS
+from eth_consensus_specs.test.helpers.execution_payload import commit_bid_to_execution_payload
 from eth_consensus_specs.test.helpers.fork_choice import (
     get_genesis_forkchoice_store_and_block,
 )
 from eth_consensus_specs.test.helpers.forks import is_post_gloas
-from eth_consensus_specs.test.helpers.state import state_transition_and_sign_block
+from eth_consensus_specs.test.helpers.state import state_transition_and_sign_block, transition_to
 
 PAYLOAD_STATUS_VALID = "VALID"
 PAYLOAD_STATUS_INVALIDATED = "INVALIDATED"
@@ -84,6 +94,123 @@ def setup_store_with_failed_block(spec, state, block=None):
     )
     store.blocks[signed_failed_block.message.hash_tree_root()] = signed_failed_block.message
     return store, signed_anchor, signed_failed_block
+
+
+def build_block_with_all_attestations(spec, state, slot):
+    """
+    Build a block for ``slot`` with all attestations since the latest block. A
+    chain of such blocks finalizes with fewer blocks than one made with
+    ``state_transition_with_full_block``, which needs a block in every slot.
+    Advances ``state`` to the slot before ``slot``.
+    """
+    first_slot = state.slot
+    transition_to(spec, state, slot - 1)
+    block = build_empty_block_for_next_slot(spec, state)
+    for attested_slot in range(first_slot, slot):
+        for attestation in get_valid_attestations_for_block_at_slot(spec, state, attested_slot):
+            block.body.attestations.append(attestation)
+    return block
+
+
+def _import_block(spec, store, blocks, state, block):
+    """Apply ``block`` to ``state``, import it into ``store`` and append it to ``blocks``."""
+    signed_block = state_transition_and_sign_block(spec, state, block)
+    spec.on_tick(store, spec.compute_time_at_slot_ms(store.genesis_time_ms, block.slot))
+    spec.on_block(store, signed_block)
+    for attestation in block.body.attestations:
+        spec.on_attestation(store, attestation, is_from_block=True)
+    blocks.append(signed_block)
+
+
+def _finalize_epoch_2(spec, store, blocks, state):
+    """Import blocks with all attestations on top of ``state`` until they finalize epoch 2."""
+    while state.finalized_checkpoint.epoch < 2:
+        slot = state.slot + spec.SLOTS_PER_EPOCH // 4
+        block = build_block_with_all_attestations(spec, state, slot)
+        _import_block(spec, store, blocks, state, block)
+    assert store.finalized_checkpoint == state.finalized_checkpoint
+    assert store.finalized_checkpoint.epoch == 2
+
+
+def setup_store_with_finalized_fork(spec, state, finalized_block=None):
+    """
+    Build a genesis store in which attestations finalize the block at the first
+    slot of epoch 2, and which also contains a block that does not descend from
+    it. That fork block is imported after the finalized block, as some clients
+    prune all blocks that they imported before the finalized block. Clients that
+    prune every conflicting block do not know the fork block after finalization,
+    so they ignore messages for it, also where the specification rejects them.
+    ``finalized_block``, if given, is used in place of an empty block for the
+    first slot of epoch 2.
+
+    Advances ``state`` along the finalized branch to the first slot of epoch 4.
+    Returns (store, blocks, fork_state), where ``fork_state`` is the post-state
+    of the fork block.
+    """
+    store, anchor_block = get_genesis_forkchoice_store_and_block(spec, state)
+    blocks = [wrap_genesis_block(spec, anchor_block)]
+
+    finalized_slot = spec.compute_start_slot_at_epoch(spec.Epoch(2))
+    transition_to(spec, state, finalized_slot - 1)
+    fork_state = state.copy()
+    if finalized_block is None:
+        finalized_block = build_empty_block_for_next_slot(spec, state)
+    _import_block(spec, store, blocks, state, finalized_block)
+    fork_block = build_empty_block(spec, fork_state, slot=finalized_slot + 1)
+    _import_block(spec, store, blocks, fork_state, fork_block)
+    _finalize_epoch_2(spec, store, blocks, state)
+    assert store.finalized_checkpoint.root == blocks[1].message.hash_tree_root()
+
+    return store, blocks, fork_state
+
+
+def setup_store_with_empty_finalized_slot(spec, state):
+    """
+    Build a genesis store in which attestations finalize epoch 2. The first slot
+    of this epoch is empty, so the finalized block is in the slot before it. A
+    block for the empty slot can then build on the finalized block, so that only
+    its slot is wrong.
+
+    Advances ``state`` past the first slot of epoch 4.
+    Returns (store, blocks, finalized_state), where ``finalized_state`` is the
+    post-state of the finalized block.
+    """
+    store, anchor_block = get_genesis_forkchoice_store_and_block(spec, state)
+    blocks = [wrap_genesis_block(spec, anchor_block)]
+
+    finalized_slot = spec.compute_start_slot_at_epoch(spec.Epoch(2))
+    finalized_block = build_empty_block(spec, state, slot=finalized_slot - 1)
+    if is_post_gloas(spec):
+        commit_bid_to_execution_payload(spec, state, finalized_block)
+    _import_block(spec, store, blocks, state, finalized_block)
+    finalized_state = state.copy()
+    _finalize_epoch_2(spec, store, blocks, state)
+    assert store.finalized_checkpoint.root == finalized_block.hash_tree_root()
+
+    return store, blocks, finalized_state
+
+
+def import_diverged_branches(spec, state, store):
+    """
+    Import two branches of two blocks each into ``store``. They split at the
+    slot after ``state``, so that by the epoch after next, where each has its
+    second block, their RANDAO reveals have given them different committees.
+    Before Izar this needs ``@always_bls``, since stub reveals are all the same.
+    Returns the imported blocks (oldest to newest) and, for each branch, its
+    last block's root and post-state.
+    """
+    last_slot = spec.compute_start_slot_at_epoch(spec.get_current_epoch(state) + 2)
+    branch_states = [state.copy(), state.copy()]
+    signed_blocks = []
+    for slots in [(state.slot + 1, state.slot + 2), (last_slot, last_slot)]:
+        for slot, branch_state in zip(slots, branch_states, strict=True):
+            block = build_empty_block(spec, branch_state, slot=slot)
+            signed_block = state_transition_and_sign_block(spec, branch_state, block)
+            spec.on_tick(store, spec.compute_time_at_slot_ms(store.genesis_time_ms, slot))
+            spec.on_block(store, signed_block)
+            signed_blocks.append(signed_block)
+    roots = [signed_block.message.hash_tree_root() for signed_block in signed_blocks[-2:]]
+    return signed_blocks, list(zip(roots, branch_states, strict=True))
 
 
 def get_spec_block_payload_statuses(spec, block_payload_statuses):
@@ -231,7 +358,10 @@ def run_validate_gossip(spec, **kwargs):
     assert len(matches) == 1, f"expected exactly one gossip message kwarg, got {len(matches)}"
     func_name = _MESSAGE_INFO[type(matches[0]).__name__]["validation_fn"]
     spec_func = getattr(spec, func_name)
-    extras = set(kwargs) - set(inspect.signature(spec_func).parameters)
+    parameters = inspect.signature(spec_func).parameters
+    if func_name == "validate_attester_slashing_gossip" and "fork_schedule" in parameters:
+        kwargs.setdefault("fork_schedule", get_fork_schedule(spec))
+    extras = set(kwargs) - set(parameters)
     assert not extras, f"unexpected kwargs for {func_name}: {sorted(extras)}"
 
     try:
@@ -241,6 +371,34 @@ def run_validate_gossip(spec, **kwargs):
         return "ignore", str(e)
     except spec.GossipReject as e:
         return "reject", str(e)
+
+
+def get_fork_schedule(spec):
+    """Read all scheduled consensus forks from the supplied network config."""
+    schedule = {spec.config.GENESIS_FORK_VERSION: spec.GENESIS_EPOCH}
+    config = spec.config._asdict()
+    for name, epoch in config.items():
+        if name.endswith("_FORK_EPOCH") and epoch != spec.FAR_FUTURE_EPOCH:
+            version_name = name.removesuffix("_EPOCH") + "_VERSION"
+            schedule[config[version_name]] = spec.Epoch(epoch)
+    return schedule
+
+
+def get_fork_boundary_specs(spec, post_spec, fork_epoch):
+    """Configure a genuine pre-fork state with the next fork scheduled later."""
+    post_index = TESTGEN_FORKS.index(post_spec.fork)
+    prior_forks = set(TESTGEN_FORKS[:post_index])
+    overrides = {
+        name: 0
+        if name.removesuffix("_FORK_EPOCH").lower() in prior_forks
+        else spec.FAR_FUTURE_EPOCH
+        for name in spec.config._asdict()
+        if name.endswith("_FORK_EPOCH")
+    }
+    overrides[f"{post_spec.fork.upper()}_FORK_EPOCH"] = fork_epoch
+    spec, _ = spec_with_config_overrides(get_copy_of_spec(spec), overrides)
+    post_spec, config = spec_with_config_overrides(get_copy_of_spec(post_spec), overrides)
+    return spec, post_spec, config
 
 
 def get_seen(spec):

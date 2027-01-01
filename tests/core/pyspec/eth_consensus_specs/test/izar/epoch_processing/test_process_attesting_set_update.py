@@ -73,6 +73,29 @@ def test_larger_candidate_replaces_smallest_core_validator(spec, state):
 
 
 @with_izar_and_later
+@spec_configured_state_test({**fork_epochs_at_genesis(IZAR), **NO_ORBIT, **CHURN, "CORE_SIZE": CAP})
+def test_core_sorted_by_validator_index(spec, state):
+    """
+    The update stores the core sorted by validator index, not in rank order:
+    an entrant that tops the ranking, at a higher index than every validator
+    that stays, comes last.
+    """
+    next_epoch(spec, state)
+    outside = list(range(CAP, len(state.validators)))
+    outside_core(spec, state, outside)
+    set_effective_balance(spec, state, outside[0], 40)
+    epoch = target_epoch(spec, state)
+
+    yield from run_attesting_set_update(spec, state)
+
+    core = get_core(spec, state, epoch)
+    ranked = sorted(core, key=lambda index: spec.get_core_rank(state, epoch, index))
+    assert ranked[0] == outside[0]
+    assert core[-1] == outside[0]
+    assert core == sorted(set(core))
+
+
+@with_izar_and_later
 @spec_configured_state_test(
     {**fork_epochs_at_genesis(IZAR), **NO_ORBIT, **fixed_churn(103), "CORE_SIZE": CAP}
 )
@@ -116,7 +139,14 @@ def test_tie_without_budget_keeps_core(spec, state):
 
 @with_izar_and_later
 @spec_configured_state_test(
-    {**fork_epochs_at_genesis(IZAR), **NO_ORBIT, **fixed_churn(200), "CORE_SIZE": CAP}
+    {
+        **fork_epochs_at_genesis(IZAR),
+        **NO_ORBIT,
+        **fixed_churn(200),
+        "CORE_SIZE": CAP,
+        # Only the first core of the upgrade uses the seed of this epoch
+        "INITIAL_CORE_SEED_EPOCH": 1,
+    }
 )
 def test_tie_rotates_by_seed_within_budget(spec, state):
     """
@@ -146,27 +176,22 @@ def test_tie_rotates_by_seed_within_budget(spec, state):
     assert core != set(range(CAP))
 
 
-@with_izar_and_later
-@with_presets([MINIMAL], reason="sized to the minimal preset's validator count and churn")
-@spec_configured_state_test({**fork_epochs_at_genesis(IZAR), **NO_ORBIT, "CORE_SIZE": CAP})
-def test_entry_budget_accumulates_while_entrant_waits(spec, state):
+def run_entry_budget_accumulates(spec, state, core_size):
     """
-    An entrant whose displacement costs more than one epoch's entry churn waits
-    while the budget grows by the churn at each update, enters once it is
-    covered, and the budget then resets.
+    Let an entrant wait until the entry budget of three epochs covers it.
     """
     next_epoch(spec, state)
-    outside = list(range(CAP, len(state.validators)))
+    outside = list(range(core_size, len(state.validators)))
     outside_core(spec, state, outside)
-    # The exit churn of the attesting set's stake, computed here rather than
-    # read from the function under test
+    # The core entry churn, computed here rather than read from the function under
+    # test
     total = sum(
         int(state.validators[index].effective_balance)
-        for index in spec.get_active_validator_indices(state, spec.get_current_epoch(state))
+        for index in get_core(spec, state, spec.get_current_epoch(state))
     )
     churn = max(
         int(spec.config.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA),
-        total // int(spec.config.CHURN_LIMIT_QUOTIENT_GLOAS),
+        total // int(spec.config.CORE_ENTRY_CHURN_LIMIT_QUOTIENT),
     )
     churn -= churn % int(spec.EFFECTIVE_BALANCE_INCREMENT)
     assert spec.get_core_entry_churn_limit(state) == churn
@@ -189,6 +214,39 @@ def test_entry_budget_accumulates_while_entrant_waits(spec, state):
 
     assert outside[0] in get_core(spec, state, epoch)
     assert state.core_entry_balance == 0
+
+
+@with_izar_and_later
+@with_presets([MINIMAL], reason="sized to the minimal preset's validator count and churn")
+@spec_configured_state_test({**fork_epochs_at_genesis(IZAR), **NO_ORBIT, "CORE_SIZE": CAP})
+def test_entry_budget_accumulates_while_entrant_waits(spec, state):
+    """
+    An entrant whose displacement costs more than one epoch's entry churn waits
+    while the budget grows by the churn at each update, enters once it is
+    covered, and the budget then resets.
+    """
+    yield from run_entry_budget_accumulates(spec, state, core_size=CAP)
+
+
+@with_izar_and_later
+@with_presets([MINIMAL], reason="sized to the minimal preset's validator count and churn")
+@spec_configured_state_test(
+    {
+        **fork_epochs_at_genesis(IZAR),
+        **NO_ORBIT,
+        "CORE_SIZE": CAP // 2,
+        "CORE_ENTRY_CHURN_LIMIT_QUOTIENT": 8,
+    }
+)
+def test_entry_budget_with_exit_churn_at_minimum(spec, state):
+    """
+    As above, with a core so small that the exit churn is at its minimum, while
+    the core entry churn is above it and less than twice the exit churn.
+    """
+    yield from run_entry_budget_accumulates(spec, state, core_size=CAP // 2)
+    exit_churn = spec.config.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA
+    assert spec.get_exit_churn_limit(state) == exit_churn
+    assert exit_churn < spec.get_core_entry_churn_limit(state) < 2 * exit_churn
 
 
 @with_izar_and_later
@@ -243,6 +301,38 @@ def test_no_core_entry_during_inactivity_leak(spec, state):
     assert leaver not in core
     assert len(core) == CAP - 1
     assert state.core_entry_balance == ETH
+
+
+@with_izar_and_later
+@spec_configured_state_test({**fork_epochs_at_genesis(IZAR), **NO_ORBIT, **CHURN, "CORE_SIZE": CAP})
+def test_leak_keeps_core_sorted_by_validator_index(spec, state):
+    """
+    During an inactivity leak the core takes no entrant, and the update stores
+    the validators that stay sorted by validator index, whatever the order of
+    the previous core.
+    """
+    for _ in range(spec.MIN_EPOCHS_TO_INACTIVITY_PENALTY + 2):
+        next_epoch(spec, state)
+    assert spec.is_in_inactivity_leak(state)
+    outside = list(range(CAP, len(state.validators)))
+    outside_core(spec, state, outside)
+    set_effective_balance(spec, state, outside[0], 40)
+    epoch = target_epoch(spec, state)
+    previous = spec.get_attesting_set(state, epoch - 1)
+    previous_core = list(previous.core)
+    leaver = previous_core[0]
+    state.validators[leaver].exit_epoch = spec.get_current_epoch(state)
+    state.attesting_sets[(epoch - 1) % spec.ATTESTING_SET_EPOCHS] = spec.AttestingSet(
+        epoch=previous.epoch,
+        core=spec.AttestingSetIndices(data=list(reversed(previous_core))),
+        orbit=previous.orbit,
+        orbit_candidate_count=previous.orbit_candidate_count,
+    )
+
+    yield from run_attesting_set_update(spec, state)
+
+    core = get_core(spec, state, epoch)
+    assert core == sorted(index for index in previous_core if index != leaver)
 
 
 @with_izar_and_later

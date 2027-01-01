@@ -34,24 +34,20 @@ joins with a deposit instead, see [Becoming a builder](#becoming-a-builder).
 
 ### Submit deposit
 
-*[Modified in Izar:EIP8530]*
+*[Modified in Izar:EIP8394:EIP8530]*
 
-After the upgrade, a builder deposit carries no signature. Its `pubkey` is
-`XMSS_DEPOSIT_PREFIX`, 8 zero bytes, followed by the builder's XMSS public key,
-and its `signature` is ignored. A deposit whose XMSS public key is already in
-`state.builders` tops up that builder.
-
-*Note*: A builder deposit whose `pubkey` does not start with 8 zero bytes is
-treated as a legacy deposit, so the builder it creates initiates its exit at
-once. Its key is derived from its `pubkey` and withdrawal credentials, and it is
-ignored if a builder with another address already holds that key.
+Submit builder deposits through the new deposit contract once it is enabled.
+Deposits sent through the legacy contract, including top-ups, are refunded to
+the execution address in the last 20 bytes of their withdrawal credentials. Only
+credentials with a `0x01`, `0x02` or `0xB0` prefix have an execution address.
+Deposits with any other prefix are not refunded.
 
 ### Exiting
 
 *[Modified in Izar:EIP8530]*
 
-A builder exit request names the builder the same way, by `XMSS_DEPOSIT_PREFIX`
-followed by its XMSS public key.
+A builder exit request names the builder by `XMSS_DEPOSIT_PREFIX` followed by
+its XMSS public key.
 
 ## Builder activities
 

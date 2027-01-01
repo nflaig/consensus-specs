@@ -1,4 +1,6 @@
 from eth_consensus_specs.test.context import (
+    _with_config_overrides_emit,
+    fork_epochs_at_genesis,
     spec_test,
     with_phases,
     with_presets,
@@ -58,6 +60,123 @@ def test_fork_proposers_are_registered(spec, phases, state):
     assert list(post_state.proposer_lookahead[: spec.SLOTS_PER_EPOCH]) == list(
         post_spec.get_beacon_proposer_indices(post_state, epoch)
     )
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@with_state
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_core_sorted_by_validator_index(spec, phases, state):
+    """
+    The upgrade stores the core of the upgrade epoch and the next sorted by
+    validator index, not in rank order. The larger validator at the highest
+    index tops the ranking but comes last in the core.
+    """
+    count = len(state.validators)
+    set_credentials(spec, state, range(count), spec.COMPOUNDING_WITHDRAWAL_PREFIX)
+    largest = count - 1
+    set_balance(spec, state, largest, 64)
+    register_xmss_pubkeys(spec, state)
+    epoch = spec.get_current_epoch(state)
+
+    post_state = yield from run_fork_test(phases[IZAR], state)
+
+    post_spec = phases[IZAR]
+    core = get_core(post_spec, post_state, epoch)
+    ranked = sorted(core, key=lambda index: post_spec.get_core_rank(post_state, epoch, index))
+    assert ranked[0] == largest
+    assert core[-1] == largest
+    assert core == sorted(set(core))
+    assert get_core(post_spec, post_state, epoch + 1) == core
+
+
+FIRST_CORE_CONFIG = {
+    **fork_epochs_at_genesis(HEZE),
+    "CORE_SIZE": 32,
+    "ORBIT_SIZE": 8,
+    "IZAR_FORK_EPOCH": 4,
+}
+
+
+def run_first_core_test(spec, phases, state, mix_epoch):
+    """
+    Upgrade with two seats of the first core drawn from ten validators with the
+    same balance, and check that the RANDAO mix of ``mix_epoch`` alone decides
+    the draw.
+    """
+    count = len(state.validators)
+    set_credentials(spec, state, range(count), spec.COMPOUNDING_WITHDRAWAL_PREFIX)
+    for _ in range(4):
+        next_epoch(spec, state)
+    post_spec = phases[IZAR]
+    epoch = spec.get_current_epoch(state)
+    assert epoch == post_spec.config.IZAR_FORK_EPOCH
+    larger = range(30)
+    tied = range(30, 40)
+    for index in range(count):
+        if index in larger:
+            eth = 2048
+        elif index in tied:
+            eth = 1968
+        else:
+            eth = 1967
+        set_balance(spec, state, index, eth)
+    register_xmss_pubkeys(spec, state)
+    # Give each epoch its own mix
+    for mix_index in range(epoch + 1):
+        state.randao_mixes[mix_index] = bytes([mix_index + 1]) * 32
+    pre_state = state.copy()
+
+    post_state = yield from run_fork_test(post_spec, state)
+
+    core = get_core(post_spec, post_state, epoch)
+    assert len(core) == 32
+    assert set(larger) < set(core) < set(larger) | set(tied)
+    for other_epoch in range(epoch + 1):
+        other = pre_state.copy()
+        other.randao_mixes[other_epoch] = b"\x99" * 32
+        other_core = get_core(post_spec, post_spec.upgrade_to_izar(other), epoch)
+        assert (other_core != core) == (other_epoch == mix_epoch)
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@_with_config_overrides_emit({**FIRST_CORE_CONFIG, "INITIAL_CORE_SEED_EPOCH": 2}, emitted_fork=IZAR)
+@with_state
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_first_core_seed_of_earlier_epoch(spec, phases, state):
+    """
+    Ties are broken with the seed of ``INITIAL_CORE_SEED_EPOCH``, from the mix
+    two epochs before.
+    """
+    yield from run_first_core_test(spec, phases, state, mix_epoch=0)
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@_with_config_overrides_emit({**FIRST_CORE_CONFIG, "INITIAL_CORE_SEED_EPOCH": 5}, emitted_fork=IZAR)
+@with_state
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_first_core_seed_with_later_epoch(spec, phases, state):
+    """
+    ``INITIAL_CORE_SEED_EPOCH`` is after the upgrade, so ties are broken with
+    the seed of the upgrade epoch.
+    """
+    yield from run_first_core_test(spec, phases, state, mix_epoch=2)
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@spec_test
+@_with_config_overrides_emit(FIRST_CORE_CONFIG, emitted_fork=IZAR)
+@with_state
+@with_meta_tags(IZAR_FORK_TEST_META_TAGS)
+def test_fork_first_core_seed_with_unset_epoch(spec, phases, state):
+    """
+    Without ``INITIAL_CORE_SEED_EPOCH``, ties are broken with the seed of the upgrade epoch.
+    """
+    post_spec = phases[IZAR]
+    assert post_spec.config.INITIAL_CORE_SEED_EPOCH == post_spec.FAR_FUTURE_EPOCH
+    yield from run_first_core_test(spec, phases, state, mix_epoch=2)
 
 
 @with_phases(phases=[HEZE], other_phases=[IZAR])
@@ -259,9 +378,9 @@ def test_fork_unregistered_exited_validator_keeps_exit(spec, phases, state):
     An unregistered validator that was withdrawable before the upgrade keeps
     its exit and withdrawable epochs. One that exited before the upgrade but is
     not yet withdrawable keeps its exit epoch, and becomes withdrawable after
-    UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY at the earliest. One that exits
-    after the upgrade is exited at the upgrade epoch, and keeps a withdrawable
-    epoch later than the delay.
+    UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY. One that exits after the
+    upgrade is exited at the upgrade epoch, and becomes withdrawable after the
+    same delay, even if its withdrawable epoch was later.
     """
     next_epoch(spec, state)
     next_epoch(spec, state)
@@ -285,4 +404,4 @@ def test_fork_unregistered_exited_validator_keeps_exit(spec, phases, state):
     assert post_state.validators[exited].exit_epoch == epoch - 1
     assert post_state.validators[exited].withdrawable_epoch == epoch + delay
     assert post_state.validators[exiting].exit_epoch == epoch
-    assert post_state.validators[exiting].withdrawable_epoch == epoch + 4 + 2**15
+    assert post_state.validators[exiting].withdrawable_epoch == epoch + delay

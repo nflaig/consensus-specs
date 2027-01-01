@@ -10,13 +10,13 @@ from eth_consensus_specs.test.helpers.builder_deposit_requests import (
 )
 from eth_consensus_specs.test.helpers.constants import GLOAS, IZAR
 from eth_consensus_specs.test.helpers.deposits import (
+    get_pending_deposit_queue,
     make_withdrawal_credentials,
     prepare_deposit_request,
 )
 from eth_consensus_specs.test.helpers.execution_requests import get_non_empty_execution_requests
 from eth_consensus_specs.test.helpers.forks import is_post_izar
 from eth_consensus_specs.test.helpers.keys import (
-    get_deposit_pubkey,
     get_request_pubkey,
     pubkeys,
 )
@@ -314,7 +314,7 @@ def test_process_parent_execution_payload__full_parent_with_execution_requests(s
         assert post_v.withdrawal_credentials == pre_v.withdrawal_credentials
 
 
-@with_gloas_and_later
+@with_all_phases_from_to(GLOAS, IZAR)
 @spec_state_test
 def test_process_parent_execution_payload__builder_credential_deposits_queued(spec, state):
     """
@@ -560,7 +560,7 @@ def test_process_parent_execution_payload__new_builder_does_not_reuse_topped_up_
     """
     existing_builder_pubkey = state.builders[0].pubkey
     pre_builder_count = len(state.builders)
-    pre_pending_deposits_len = len(state.pending_deposits)
+    pre_pending_deposits_len = len(get_pending_deposit_queue(spec, state))
 
     state.builders[0].withdrawable_epoch = spec.get_current_epoch(state)
     state.builders[0].balance = spec.Gwei(0)
@@ -598,7 +598,7 @@ def test_process_parent_execution_payload__new_builder_does_not_reuse_topped_up_
     spec.process_slots(state, block.slot)
     yield from run_parent_execution_payload_processing(spec, state, block)
 
-    assert len(state.pending_deposits) == pre_pending_deposits_len
+    assert len(get_pending_deposit_queue(spec, state)) == pre_pending_deposits_len
     assert len(state.builders) == pre_builder_count + 1
 
     topped_up_builder = state.builders[0]
@@ -607,9 +607,7 @@ def test_process_parent_execution_payload__new_builder_does_not_reuse_topped_up_
 
     new_builder_index = None
     for i, builder in enumerate(state.builders):
-        if builder.pubkey == get_deposit_pubkey(
-            spec, builder_deposit_request_2.pubkey, builder_deposit_request_2.withdrawal_credentials
-        ):
+        if builder.pubkey == builder_deposit_request_2.pubkey:
             new_builder_index = i
             break
 
@@ -631,7 +629,7 @@ def test_process_parent_execution_payload__duplicate_new_builder_after_slot_reus
     reused_index = 0
     amount = spec.MIN_DEPOSIT_AMOUNT
     pre_builder_count = len(state.builders)
-    pre_pending_deposits_len = len(state.pending_deposits)
+    pre_pending_deposits_len = len(get_pending_deposit_queue(spec, state))
 
     state.builders[reused_index].withdrawable_epoch = spec.get_current_epoch(state)
     state.builders[reused_index].balance = spec.Gwei(0)
@@ -646,9 +644,7 @@ def test_process_parent_execution_payload__duplicate_new_builder_after_slot_reus
         amount=amount,
         signed=True,
     )
-    new_pubkey = get_deposit_pubkey(
-        spec, builder_deposit_request_1.pubkey, builder_deposit_request_1.withdrawal_credentials
-    )
+    new_pubkey = builder_deposit_request_1.pubkey
     assert new_pubkey != reused_pubkey
     builder_deposit_request_2 = prepare_process_builder_deposit_request(
         spec,
@@ -672,7 +668,7 @@ def test_process_parent_execution_payload__duplicate_new_builder_after_slot_reus
     spec.process_slots(state, block.slot)
     yield from run_parent_execution_payload_processing(spec, state, block)
 
-    assert len(state.pending_deposits) == pre_pending_deposits_len
+    assert len(get_pending_deposit_queue(spec, state)) == pre_pending_deposits_len
     assert len(state.builders) == pre_builder_count
 
     matching_indices = [

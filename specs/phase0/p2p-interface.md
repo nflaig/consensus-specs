@@ -750,13 +750,6 @@ def validate_beacon_aggregate_and_proof_gossip(
     if block_root not in store.block_states:
         raise GossipReject("block being voted for failed validation")
 
-    state = store.block_states[get_head(store).root]
-
-    # [REJECT] The committee index is within the expected range
-    committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
-    if index >= committee_count:
-        raise GossipReject("committee index out of range")
-
     # [IGNORE] The aggregate attestation's slot is within the propagation range
     # (MAY be queued for processing at the appropriate slot)
     if not is_within_slot_range(
@@ -767,6 +760,16 @@ def validate_beacon_aggregate_and_proof_gossip(
     # [REJECT] The aggregate attestation's epoch matches its target
     if aggregate.data.target.epoch != compute_epoch_at_slot(aggregate.data.slot):
         raise GossipReject("attestation epoch does not match target epoch")
+
+    state = store.block_states[block_root]
+    if get_current_epoch(state) < target_epoch:
+        state = state.copy()
+        process_slots(state, compute_start_slot_at_epoch(target_epoch))
+
+    # [REJECT] The committee index is within the expected range
+    committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
+    if index >= committee_count:
+        raise GossipReject("committee index out of range")
 
     # [REJECT] The number of aggregation bits matches the committee size
     committee = get_beacon_committee(state, aggregate.data.slot, index)
@@ -944,11 +947,25 @@ def validate_proposer_slashing_gossip(
 The `attester_slashing` topic is used solely for propagating attester slashings
 to proposers on the network. Attester slashings are sent in their entirety.
 
+For attester slashings received directly from the network or a local API,
+clients MUST apply the future-fork target check below before adding validator
+indices to fork choice or recording the slashing as seen. An ignored slashing
+MUST NOT update either set. This requirement does not apply to slashings
+processed from a validated block.
+
+The `fork_schedule` input maps consensus fork versions to activation epochs.
+Clients MUST supply the full network configuration, including scheduled future
+forks, independently of the topic's encoding or the head state's fork. Entries
+whose activation epoch is `FAR_FUTURE_EPOCH` are unscheduled and MUST be
+omitted. Parameter-only changes that do not change the consensus fork version
+are not entries in this schedule.
+
 ```python
 def validate_attester_slashing_gossip(
     seen: Seen,
     store: Store,
     attester_slashing: AttesterSlashing,
+    fork_schedule: dict[Version, Epoch],
 ) -> None:
     """
     Validate an AttesterSlashing for gossip propagation.
@@ -965,6 +982,13 @@ def validate_attester_slashing_gossip(
     new_indices = slashable_indices.difference(seen.attester_slashing_indices)
     if len(new_indices) == 0:
         raise GossipIgnore("all attester slashing indices already seen")
+
+    # [IGNORE] Neither attestation targets a fork that has not yet activated
+    current_epoch = get_current_store_epoch(store)
+    for attestation in (attestation_1, attestation_2):
+        target_epoch = attestation.data.target.epoch
+        if any(current_epoch < epoch <= target_epoch for epoch in fork_schedule.values()):
+            raise GossipIgnore("attester slashing targets a future fork")
 
     # [REJECT] The attestation data is slashable (double vote or surround vote)
     if not is_slashable_attestation_data(attestation_1.data, attestation_2.data):
@@ -1041,7 +1065,21 @@ def validate_beacon_attestation_gossip(
     if block_root not in store.block_states:
         raise GossipReject("block being voted for failed validation")
 
-    state = store.block_states[get_head(store).root]
+    # [IGNORE] The attestation slot is within the propagation range
+    # (MAY be queued for processing at the appropriate slot)
+    if not is_within_slot_range(
+        store, data.slot, ATTESTATION_PROPAGATION_SLOT_RANGE, current_time_ms
+    ):
+        raise GossipIgnore("attestation slot not within propagation range")
+
+    # [REJECT] The attestation's epoch matches its target
+    if target_epoch != compute_epoch_at_slot(data.slot):
+        raise GossipReject("attestation epoch does not match target epoch")
+
+    state = store.block_states[block_root]
+    if get_current_epoch(state) < target_epoch:
+        state = state.copy()
+        process_slots(state, compute_start_slot_at_epoch(target_epoch))
 
     # [REJECT] The committee index is within the expected range
     committees_per_slot = get_committee_count_per_slot(state, target_epoch)
@@ -1054,17 +1092,6 @@ def validate_beacon_attestation_gossip(
     )
     if expected_subnet != subnet_id:
         raise GossipReject("attestation is for wrong subnet")
-
-    # [IGNORE] The attestation slot is within the propagation range
-    # (MAY be queued for processing at the appropriate slot)
-    if not is_within_slot_range(
-        store, data.slot, ATTESTATION_PROPAGATION_SLOT_RANGE, current_time_ms
-    ):
-        raise GossipIgnore("attestation slot not within propagation range")
-
-    # [REJECT] The attestation's epoch matches its target
-    if target_epoch != compute_epoch_at_slot(data.slot):
-        raise GossipReject("attestation epoch does not match target epoch")
 
     # [REJECT] The attestation is unaggregated (exactly one bit set)
     num_bits_set = get_set_bit_count(aggregation_bits)

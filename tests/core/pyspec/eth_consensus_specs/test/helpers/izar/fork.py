@@ -60,7 +60,6 @@ def run_fork_test(post_spec, pre_state):
         "next_withdrawal_index",
         "next_withdrawal_validator_index",
         "historical_summaries",
-        "deposit_balance_to_consume",
         "next_withdrawal_builder_index",
         "execution_payload_availability",
         "latest_execution_payload_bid",
@@ -114,8 +113,29 @@ def run_fork_test(post_spec, pre_state):
             assert post_payment == post_spec.BuilderPendingPayment()
             if pre_payment.weight >= quorum_of(post_spec, pre_state):
                 paid.append(pre_payment.withdrawal)
+    # A top-up is refunded to the validator, if that has an execution address
+    validator_prefixes = (
+        post_spec.ETH1_ADDRESS_WITHDRAWAL_PREFIX,
+        post_spec.COMPOUNDING_WITHDRAWAL_PREFIX,
+    )
+    validator_credentials = {
+        validator.pubkey: validator.withdrawal_credentials
+        for validator in pre_state.validators
+        if validator.withdrawal_credentials[:1] in validator_prefixes
+    }
+    refunds = []
+    for deposit in pre_state.pending_deposits:
+        credentials = validator_credentials.get(deposit.pubkey, deposit.withdrawal_credentials)
+        if credentials[:1] in (*validator_prefixes, post_spec.BUILDER_WITHDRAWAL_PREFIX):
+            refunds.append(
+                post_spec.BuilderPendingWithdrawal(
+                    fee_recipient=credentials[12:],
+                    amount=deposit.amount,
+                    builder_index=post_spec.BUILDER_INDEX_DEPOSIT_REFUND,
+                )
+            )
     assert list(post_state.builder_pending_withdrawals) == (
-        list(pre_state.builder_pending_withdrawals) + paid
+        list(pre_state.builder_pending_withdrawals) + paid + refunds
     )
 
     # The exit and consolidation queues are carried
@@ -136,23 +156,9 @@ def run_fork_test(post_spec, pre_state):
         and registration.target_index == registration.validator_index
     }
 
-    # Pending deposits for existing validators are renamed to their XMSS keys,
-    # and the others that name an XMSS key are removed
-    pre_pubkeys = [validator.pubkey for validator in pre_state.validators]
-    kept_deposits = [
-        deposit
-        for deposit in pre_state.pending_deposits
-        if deposit.pubkey in pre_pubkeys or post_spec.is_legacy_pubkey(deposit.pubkey)
-    ]
-    for pre_deposit, post_deposit in zip(kept_deposits, post_state.pending_deposits, strict=True):
-        if pre_deposit.pubkey in pre_pubkeys:
-            index = pre_pubkeys.index(pre_deposit.pubkey)
-            assert post_deposit.pubkey == (
-                post_spec.XMSS_DEPOSIT_PREFIX + post_state.validators[index].pubkey
-            )
-        else:
-            assert post_deposit.pubkey == pre_deposit.pubkey
-        assert post_deposit.amount == pre_deposit.amount
+    assert not hasattr(post_state, "pending_deposits")
+    assert len(post_state.pending_validator_deposits) == 0
+    assert post_state.deposit_balance_to_consume == 0
 
     # Pending partial withdrawals of legacy validators are discarded
     assert list(post_state.pending_partial_withdrawals) == [
@@ -226,11 +232,9 @@ def run_fork_test(post_spec, pre_state):
     for index, (pre_validator, post_validator) in enumerate(
         zip(pre_state.validators, post_state.validators, strict=True)
     ):
-        # The execution address is that of the withdrawal credentials, unless
-        # they are BLS withdrawal credentials
-        assert post_validator.version == 0
+        # The execution address is that of execution or builder withdrawal credentials
         credentials = pre_validator.withdrawal_credentials
-        if credentials[:1] != b"\x00":
+        if credentials[:1] in (b"\x01", b"\x02", b"\xb0"):
             assert post_validator.execution_address == credentials[12:]
         else:
             assert post_validator.execution_address == post_spec.ExecutionAddress()
@@ -251,18 +255,25 @@ def run_fork_test(post_spec, pre_state):
         assert post_validator.slashed == pre_validator.slashed
 
         # Its XMSS public key and VRF root are those it registered, if it did,
-        # and otherwise derived from its BLS public key
+        # and otherwise its XMSS public key is derived from its BLS public key
+        # and its VRF root is zero. Its version is that of a PQ validator if it
+        # registered, and otherwise matches its withdrawal credentials
         if index in registrations:
+            assert post_validator.version == post_spec.PQ_VALIDATOR_VERSION
             pq_data = registrations[index].pq_data
             assert post_validator.pubkey == pq_data[:40]
             assert post_validator.vrf_root == pq_data[40:]
         else:
+            if credentials[:1] == b"\x02":
+                assert post_validator.version == post_spec.COMPOUNDING_VALIDATOR_VERSION
+            elif credentials[:1] == b"\x01":
+                assert post_validator.version == post_spec.ETH1_VALIDATOR_VERSION
+            else:
+                assert post_validator.version == post_spec.BLS_VALIDATOR_VERSION
             assert post_validator.pubkey == post_spec.compute_legacy_xmss_pubkey(
                 pre_validator.pubkey
             )
-            assert post_validator.vrf_root == post_spec.compute_legacy_vrf_root(
-                pre_validator.pubkey
-            )
+            assert post_validator.vrf_root == post_spec.VRFRoot()
 
         assert post_validator.activation_eligibility_epoch == (
             pre_validator.activation_eligibility_epoch
@@ -278,18 +289,12 @@ def run_fork_test(post_spec, pre_state):
             assert post_validator.exit_epoch == pre_validator.exit_epoch
             assert post_validator.withdrawable_epoch == pre_validator.withdrawable_epoch
         else:
-            # Exited at the fork, and withdrawable after the delay unless due
-            # later
+            # Exited at the fork, and withdrawable after the delay
             delayed_epoch = (
                 fork_epoch + post_spec.config.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY
             )
             assert post_validator.exit_epoch == min(pre_validator.exit_epoch, fork_epoch)
-            if pre_validator.exit_epoch == post_spec.FAR_FUTURE_EPOCH:
-                assert post_validator.withdrawable_epoch == delayed_epoch
-            else:
-                assert post_validator.withdrawable_epoch == max(
-                    pre_validator.withdrawable_epoch, delayed_epoch
-                )
+            assert post_validator.withdrawable_epoch == delayed_epoch
 
     # Every proposer of the upgrade epoch and the next is registered and active
     # then
@@ -304,8 +309,12 @@ def run_fork_test(post_spec, pre_state):
 
     # The core of the fork epoch is its largest candidates that are not
     # exiting, up to the cap, by effective balance, largest first, ties by the
-    # epoch's tie-break (see ``core_tie_rank``), and the next epoch keeps it.
-    # The orbit of each epoch is drawn from the other candidates.
+    # tie-break of ``INITIAL_CORE_SEED_EPOCH``, or of the fork epoch if that is
+    # earlier (see ``core_tie_rank``), sorted by validator index, and the next
+    # epoch keeps it. The orbit of each epoch is drawn from the other
+    # candidates.
+    seed_epoch = min(fork_epoch, post_spec.config.INITIAL_CORE_SEED_EPOCH)
+
     def get_candidates(epoch):
         return [
             index
@@ -321,18 +330,20 @@ def run_fork_test(post_spec, pre_state):
         ),
         key=lambda index: (
             -int(post_state.validators[index].effective_balance),
-            core_tie_rank(post_spec, post_state, fork_epoch, index),
+            core_tie_rank(post_spec, post_state, seed_epoch, index),
             index,
         ),
     )[: int(post_spec.config.CORE_SIZE)]
     assert all(index in registrations for index in core)
     for epoch in (fork_epoch, fork_epoch + 1):
         attesting_set = post_spec.get_attesting_set(post_state, epoch)
-        assert [int(index) for index in attesting_set.core] == core
+        assert [int(index) for index in attesting_set.core] == sorted(core)
         others = {index for index in get_candidates(epoch) if index not in core}
         assert attesting_set.orbit_candidate_count == len(others)
         assert set(attesting_set.orbit) <= others
         assert len(attesting_set.orbit) == min(len(others), post_spec.config.ORBIT_SIZE)
+        orbit = post_spec.compute_orbit_indices(post_state, epoch, sorted(others))
+        assert list(attesting_set.orbit) == list(orbit)
 
     # The epoch before the upgrade keeps the first members of each committee;
     # the upgrade epoch and the next are drawn from the upgraded state
@@ -377,9 +388,9 @@ def advance_to_fork(spec, state):
 
 def core_tie_rank(spec, state, epoch, index):
     """
-    The core-entry tie-break of the validator at ``index`` for ``epoch``,
-    lowest first: the first 8 bytes of SHA-256 of the epoch's orbit seed and
-    the index, little-endian.
+    The core-entry tie-break of the validator at ``index`` with the orbit seed
+    of ``epoch``, lowest first: the first 8 bytes of SHA-256 of the seed and the
+    index, little-endian.
     """
     seed = bytes(spec.get_seed(state, epoch, spec.DOMAIN_ORBIT))
     digest = hashlib.sha256(seed + int(index).to_bytes(8, "little")).digest()

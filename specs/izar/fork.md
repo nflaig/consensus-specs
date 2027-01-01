@@ -15,7 +15,6 @@
     - [New `apply_consolidation`](#new-apply_consolidation)
     - [New `process_consolidations`](#new-process_consolidations)
     - [New `initiate_legacy_validator_exits`](#new-initiate_legacy_validator_exits)
-    - [New `process_legacy_deposits`](#new-process_legacy_deposits)
     - [New `process_legacy_partial_withdrawals`](#new-process_legacy_partial_withdrawals)
     - [New `initialize_attesting_sets`](#new-initialize_attesting_sets)
   - [Builders](#builders)
@@ -24,6 +23,7 @@
     - [New `compute_builder_pending_withdrawals`](#new-compute_builder_pending_withdrawals)
     - [New `compute_builder_pending_payments`](#new-compute_builder_pending_payments)
     - [New `process_builder_payments`](#new-process_builder_payments)
+    - [New `process_legacy_deposits`](#new-process_legacy_deposits)
 - [Fork to Izar](#fork-to-izar)
   - [Fork trigger](#fork-trigger)
   - [Upgrading the state](#upgrading-the-state)
@@ -38,10 +38,14 @@ This document describes the process of the Izar upgrade.
 
 Warning: this configuration is not definitive.
 
-| Name                | Value                                 |
-| ------------------- | ------------------------------------- |
-| `IZAR_FORK_VERSION` | `Version("0x09000000")`               |
-| `IZAR_FORK_EPOCH`   | `Epoch(18446744073709551615)` **TBD** |
+| Name                      | Value                                 |
+| ------------------------- | ------------------------------------- |
+| `IZAR_FORK_VERSION`       | `Version("0x09000000")`               |
+| `IZAR_FORK_EPOCH`         | `Epoch(18446744073709551615)` **TBD** |
+| `INITIAL_CORE_SEED_EPOCH` | `Epoch(18446744073709551615)` **TBD** |
+
+*Note*: `INITIAL_CORE_SEED_EPOCH` is the epoch whose seed breaks ties in the
+first core, see `initialize_attesting_sets`.
 
 ## Helpers
 
@@ -85,30 +89,43 @@ credentials can no longer be changed after the upgrade, its balance remains
 locked. To avoid this, the validator must switch to execution withdrawal
 credentials with a nonzero execution address before the upgrade.
 
-*Note*: Any other validator receives the execution address in its withdrawal
-credentials, whatever their prefix, as `get_validator_from_deposit` does for a
-deposit applied after the upgrade. This includes a validator with a prefix such
-as `BUILDER_WITHDRAWAL_PREFIX`, whose balance could not be withdrawn before the
+*Note*: An unregistered validator never proposes after the upgrade, as it is
+exited or slashed, so its VRF root is never checked and is left zero.
+
+*Note*: A validator with `BUILDER_WITHDRAWAL_PREFIX` credentials receives the
+execution address in them, as the refund of a deposit with such credentials does
+in `queue_legacy_deposit_refund`. Its balance could not be withdrawn before the
 upgrade.
 
 ```python
 def upgrade_validators_to_izar(pre: heze.BeaconState) -> Validators:
     """
     Return the validators with their XMSS public keys and VRF roots. An
-    unregistered validator gets keys derived from its BLS public key.
+    unregistered validator gets an XMSS public key derived from its BLS public
+    key and a zero VRF root.
     """
     validators = Validators()
     for validator in pre.validators:
-        if validator.withdrawal_credentials[:1] != BLS_WITHDRAWAL_PREFIX:
-            execution_address = ExecutionAddress(validator.withdrawal_credentials[12:])
+        if heze.has_compounding_withdrawal_credential(validator):
+            version = COMPOUNDING_VALIDATOR_VERSION
+        elif heze.has_eth1_withdrawal_credential(validator):
+            version = ETH1_VALIDATOR_VERSION
+        else:
+            version = BLS_VALIDATOR_VERSION
+
+        credentials = validator.withdrawal_credentials
+        if heze.has_execution_withdrawal_credential(
+            validator
+        ) or heze.is_builder_withdrawal_credential(credentials):
+            execution_address = ExecutionAddress(credentials[12:])
         else:
             execution_address = ExecutionAddress()
 
         validators.append(
             Validator(
-                version=Uint8(0),
+                version=version,
                 pubkey=compute_legacy_xmss_pubkey(validator.pubkey),
-                vrf_root=compute_legacy_vrf_root(validator.pubkey),
+                vrf_root=VRFRoot(),
                 execution_address=execution_address,
                 max_effective_balance=heze.get_max_effective_balance(validator),
                 effective_balance=validator.effective_balance,
@@ -128,6 +145,7 @@ def upgrade_validators_to_izar(pre: heze.BeaconState) -> Validators:
             continue
 
         validator = validators[registration.validator_index]
+        validator.version = PQ_VALIDATOR_VERSION
         validator.pubkey = XMSSPubkey(registration.pq_data[:40])
         validator.vrf_root = VRFRoot(registration.pq_data[40:])
         validator.max_effective_balance = get_upgrade_sweep_threshold(pre, registration)
@@ -143,8 +161,8 @@ identified by checking for that derived key. This works only because a
 registered XMSS public key can never be a derived one. The PQ registration
 system contract checks a proof of possession for each registered XMSS public
 key. Producing one for a derived XMSS public key would require an XMSS secret
-key whose public key equals a hash of a BLS public key. Finding such a key is
-computationally infeasible.
+key whose public key equals the first 40 bytes of a BLS public key. Finding such
+a key is computationally infeasible.
 
 ```python
 def is_legacy_validator(
@@ -265,8 +283,8 @@ the upgrade epoch and becomes withdrawable
 *Note*: If a non-slashed legacy validator has already initiated an exit, the
 upgrade brings any later exit forward to the upgrade epoch without releasing
 exit churn already consumed. The same withdrawal delay applies unless the
-validator was already withdrawable before the upgrade. A later withdrawal date
-is preserved.
+validator was already withdrawable before the upgrade, so a validator in the
+exit queue is not withdrawable later than one that never initiated an exit.
 
 *Note*: A slashed legacy validator keeps its exit and withdrawable epochs so
 that `process_slashings` applies its penalty on schedule.
@@ -285,60 +303,9 @@ def initiate_legacy_validator_exits(pre: heze.BeaconState, post: BeaconState) ->
         if pre_validator.withdrawable_epoch < current_epoch:
             continue
 
-        if pre_validator.exit_epoch == FAR_FUTURE_EPOCH:
+        if pre_validator.exit_epoch > current_epoch:
             post_validator.exit_epoch = current_epoch
-            post_validator.withdrawable_epoch = withdrawable_epoch
-        else:
-            if pre_validator.exit_epoch > current_epoch:
-                post_validator.exit_epoch = current_epoch
-            if pre_validator.withdrawable_epoch < withdrawable_epoch:
-                post_validator.withdrawable_epoch = withdrawable_epoch
-```
-
-#### New `process_legacy_deposits`
-
-*Note*: A pending deposit for an existing validator is updated to its XMSS
-public key. A deposit for a consolidation source stays with the source, even if
-its entire balance was consolidated at the upgrade.
-
-*Note*: A pending deposit for a validator that does not exist yet keeps its BLS
-public key. The validator it creates after the upgrade is exited at once, so the
-deposit is refunded to the execution address of its withdrawal credentials. A
-deposit with BLS withdrawal credentials creates no validator and is not
-refunded.
-
-*Note*: A pending deposit naming an XMSS public key is invalid before the
-upgrade and is removed, as it could otherwise create the validator through which
-a subsequent deposit is refunded.
-
-```python
-def process_legacy_deposits(pre: heze.BeaconState, post: BeaconState) -> None:
-    bls_pubkey_to_index: dict[BLSPubkey, ValidatorIndex] = {}
-    for index, validator in enumerate(pre.validators):
-        bls_pubkey_to_index[validator.pubkey] = ValidatorIndex(index)
-
-    pending_deposits = PendingDeposits()
-    for deposit in pre.pending_deposits:
-        if deposit.pubkey in bls_pubkey_to_index:
-            validator_index = bls_pubkey_to_index[deposit.pubkey]
-            xmss_pubkey = post.validators[validator_index].pubkey
-            deposit_pubkey = Bytes48(XMSS_DEPOSIT_PREFIX + xmss_pubkey)
-        elif is_legacy_pubkey(deposit.pubkey):
-            deposit_pubkey = deposit.pubkey
-        else:
-            continue
-
-        pending_deposits.append(
-            PendingDeposit(
-                pubkey=deposit_pubkey,
-                withdrawal_credentials=deposit.withdrawal_credentials,
-                amount=deposit.amount,
-                signature=deposit.signature,
-                slot=deposit.slot,
-            )
-        )
-
-    post.pending_deposits = pending_deposits
+        post_validator.withdrawable_epoch = withdrawable_epoch
 ```
 
 #### New `process_legacy_partial_withdrawals`
@@ -368,6 +335,13 @@ with no entry budget, and the next epoch keeps that core. Attesting sets have
 needs at least `SLOTS_PER_EPOCH` active, unslashed candidates, so that each
 slot's committees can draw a PTC.
 
+*Note*: The first core breaks ties in effective balance with the seed of
+`INITIAL_CORE_SEED_EPOCH`, which is the same on all branches that finalized that
+epoch. If that epoch is more than `EPOCHS_PER_HISTORICAL_VECTOR - 3` epochs
+before the upgrade, the RANDAO mix of that seed has been overwritten, and
+branches can break ties differently. If it is not before the upgrade, the seed
+is that of the upgrade epoch.
+
 ```python
 def initialize_attesting_sets(state: BeaconState) -> None:
     """
@@ -389,9 +363,9 @@ def initialize_attesting_sets(state: BeaconState) -> None:
         if state.validators[index].exit_epoch == FAR_FUTURE_EPOCH:
             core_candidates.append(index)
 
-    rank = lambda index: get_core_rank(state, epoch, index)
+    rank = lambda index: get_core_rank(state, min(epoch, INITIAL_CORE_SEED_EPOCH), index)
     ranked_core_candidates = sorted(core_candidates, key=rank)
-    core = ranked_core_candidates[:CORE_SIZE]
+    core = sorted(ranked_core_candidates[:CORE_SIZE])
 
     core_indices = set(core)
     for next_epoch in (epoch, epoch + 1):
@@ -529,6 +503,26 @@ def process_builder_payments(pre: heze.BeaconState, post: BeaconState) -> None:
     post.builder_pending_withdrawals = compute_builder_pending_withdrawals(pre)
 ```
 
+#### New `process_legacy_deposits`
+
+*Note*: Heze ignores the withdrawal credentials of a top-up, so its refund goes
+to the execution address of the validator, if it has one.
+
+```python
+def process_legacy_deposits(pre: heze.BeaconState, post: BeaconState) -> None:
+    bls_pubkey_to_validator: dict[BLSPubkey, heze.Validator] = {}
+    for validator in pre.validators:
+        bls_pubkey_to_validator[validator.pubkey] = validator
+
+    for deposit in pre.pending_deposits:
+        credentials = deposit.withdrawal_credentials
+        if deposit.pubkey in bls_pubkey_to_validator:
+            validator = bls_pubkey_to_validator[deposit.pubkey]
+            if heze.has_execution_withdrawal_credential(validator):
+                credentials = validator.withdrawal_credentials
+        queue_legacy_deposit_refund(post, credentials, deposit.amount)
+```
+
 ## Fork to Izar
 
 ### Fork trigger
@@ -540,6 +534,10 @@ The fork is triggered at epoch `IZAR_FORK_EPOCH`.
 If `state.slot % SLOTS_PER_EPOCH == 0` and
 `compute_epoch_at_slot(state.slot) == IZAR_FORK_EPOCH`, an irregular state
 change is made to upgrade to Izar.
+
+The upgrade appends refunds for Heze's pending deposits after existing builder
+payouts. It starts the Izar validator deposit queue empty, with zero accumulated
+deposit churn.
 
 *Note*: A validator PQ registration counts only once finalized. Two branches
 with the same finalized checkpoint cannot assign different registered public
@@ -599,13 +597,14 @@ def upgrade_to_izar(pre: heze.BeaconState) -> BeaconState:
         next_withdrawal_index=pre.next_withdrawal_index,
         next_withdrawal_validator_index=pre.next_withdrawal_validator_index,
         historical_summaries=pre.historical_summaries,
-        deposit_balance_to_consume=pre.deposit_balance_to_consume,
+        # [Modified in Izar:EIP8394]
+        deposit_balance_to_consume=Gwei(0),
         exit_balance_to_consume=pre.exit_balance_to_consume,
         earliest_exit_epoch=pre.earliest_exit_epoch,
         consolidation_balance_to_consume=pre.consolidation_balance_to_consume,
         earliest_consolidation_epoch=pre.earliest_consolidation_epoch,
-        # [Modified in Izar:EIP8530]
-        pending_deposits=PendingDeposits(),
+        # [Modified in Izar:EIP8394]
+        # Removed `pending_deposits`
         pending_partial_withdrawals=PendingPartialWithdrawals(),
         pending_consolidations=PendingConsolidations(),
         # [Modified in Izar:EIP8530]
@@ -630,14 +629,16 @@ def upgrade_to_izar(pre: heze.BeaconState) -> BeaconState:
         attesting_sets=AttestingSets(),
         # [New in Izar:EIP8558]
         core_entry_balance=Gwei(0),
+        # [New in Izar:EIP8394]
+        pending_validator_deposits=PendingValidatorDeposits(),
     )
 
     process_consolidations(pre, post)
-    process_legacy_deposits(pre, post)
     process_legacy_partial_withdrawals(pre, post)
     initiate_legacy_validator_exits(pre, post)
-    process_effective_balance_updates(post)
     process_builder_payments(pre, post)
+    process_legacy_deposits(pre, post)
+    process_effective_balance_updates(post)
     initialize_attesting_sets(post)
 
     # Recompute the proposer lookahead

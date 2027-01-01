@@ -25,7 +25,6 @@
     - [Broadcasting `SignedProposerPreferences`](#broadcasting-signedproposerpreferences)
     - [Constructing the `BeaconBlockBody`](#constructing-the-beaconblockbody)
       - [Randao reveal](#randao-reveal)
-      - [Attester slashings](#attester-slashings)
       - [Attestations](#attestations)
       - [Voluntary exits](#voluntary-exits)
       - [Sync committee](#sync-committee)
@@ -33,6 +32,7 @@
       - [Payload attestations](#payload-attestations)
       - [Signed execution payload bid](#signed-execution-payload-bid)
       - [Parent execution requests](#parent-execution-requests)
+      - [Execution requests](#execution-requests)
     - [Packaging into a `SignedBeaconBlock`](#packaging-into-a-signedbeaconblock)
       - [State root](#state-root)
       - [Signature](#signature)
@@ -91,8 +91,10 @@ class XMSSLeafCounter:
 must make sure a leaf is never used twice, even across restarts, crashes,
 concurrent signing requests, and migrations between clients.
 
-*Note*: Once all `XMSS_KEY_LEAVES` leaves are used, the validator must rotate
-its key.
+*Note*: Once all `XMSS_KEY_LEAVES` leaves are used, the validator needs a new
+key. An execution request for key rotation may be added in the future. Until
+then, the validator can exit and create a new validator with a new key, or
+consolidate into a new validator with a different key.
 
 ```python
 def get_next_xmss_leaf_index(counter: XMSSLeafCounter) -> Uint64:
@@ -206,22 +208,13 @@ sign data throughout the lifetime of the validator.
 
 ### Submit deposit
 
-*[Modified in Izar:EIP8530]*
+*[Modified in Izar:EIP8394:EIP8530]*
 
-After the upgrade, a deposit carries no signature. Its `pubkey` is
-`XMSS_DEPOSIT_PREFIX`, 8 zero bytes, followed by the validator's XMSS public
-key, and its `signature` holds the validator's VRF root followed by 56 zero
-bytes. A deposit whose XMSS public key is already in `state.validators` tops up
-that validator.
-
-The last 20 bytes of the withdrawal credentials of a deposit that creates a
-validator become its execution address, and bytes 1 and 2 can set its sweep
-threshold in ETH, little-endian, which is otherwise
-`MAX_EFFECTIVE_BALANCE_IZAR`. A deposit with the `0x00` prefix creates no
-validator.
-
-*Note*: A deposit whose `pubkey` does not start with 8 zero bytes names a BLS
-public key. It is ignored, and its amount is not credited.
+Submit deposits through the new deposit contract once it is enabled. Deposits
+sent through the legacy contract, including top-ups, are refunded to the
+execution address in the last 20 bytes of their withdrawal credentials. Only
+credentials with a `0x01`, `0x02` or `0xB0` prefix have an execution address.
+Deposits with any other prefix are not refunded.
 
 ## Validator assignments
 
@@ -343,34 +336,16 @@ def get_signed_proposer_preferences(
 Set `block.body.randao_reveal` to `compute_vrf_proof(vrf_seed, block.slot)`, the
 proposer's VRF proof for `block.slot`.
 
-##### Attester slashings
-
-*[Modified in Izar:EIP8558:EIP8560]*
-
-Attester slashings are enabled again, so proposers MAY include them in blocks.
-
-Each attesting index of an attester slashing carries its own signature, so any
-subset of the indices that both attestations share is itself a valid attester
-slashing. A validator that builds or includes an attester slashing keeps only
-the shared indices, and splits them into attester slashings of at most
-`MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK // 2` indices each.
-
-The proposer includes attester slashings first, up to
-`MAX_ATTESTER_SLASHINGS_IZAR` of them with at most
-`MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK` signatures in all, and the
-attestations get the signatures left, see `compute_block_attestations`.
-
 ##### Attestations
 
 *[Modified in Izar:EIP8530:EIP8558]*
 
 Attestations are not aggregated on the network. The proposer builds the block's
 attestations with `compute_block_attestations`, from the `SingleAttestation`s it
-received that are valid for inclusion in the block, in order of priority, within
-the signatures the block's attester slashings leave. A node that already
-verified the same signature bytes for the same public key and signing root need
-not verify them again. XMSS signatures are not unique, so the bytes must match,
-not only the key and the message.
+received that are valid for inclusion in the block. A node that already verified
+the same signature bytes for the same public key and signing root need not
+verify them again. XMSS signatures are not unique, so the bytes must match, not
+only the key and the message.
 
 *Note*: A `SingleAttestation` that passed gossip validation is not necessarily
 valid for inclusion in the block. The `beacon_attestation_{subnet_id}` topic
@@ -430,21 +405,21 @@ def is_valid_single_attestation_for_block(
 def group_single_attestations(
     state: BeaconState,
     single_attestations: Sequence[SingleAttestation],
-    signature_budget: Uint64,
 ) -> Sequence[Sequence[SingleAttestation]]:
     """
     Return the valid ``single_attestations`` grouped by data, in order of the
     first single attestation with each data, keeping the first single
-    attestation of each attester for each data, within ``signature_budget``
-    signatures, ``MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK`` of them of the
-    orbit, and ``MAX_ATTESTATIONS_IZAR`` attestations.
+    attestation of each attester for each data, within
+    ``MAX_ATTESTATION_SIGNATURES_PER_BLOCK`` signatures,
+    ``MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK`` of them of the orbit, and
+    ``MAX_ATTESTATIONS_IZAR`` attestations.
     """
     data_roots: list[Root] = []
     groups: list[list[SingleAttestation]] = []
     signature_count = 0
     orbit_signature_count = 0
     for single_attestation in single_attestations:
-        if signature_count == signature_budget:
+        if signature_count == MAX_ATTESTATION_SIGNATURES_PER_BLOCK:
             break
         if not is_valid_single_attestation_for_block(state, single_attestation):
             continue
@@ -504,38 +479,20 @@ def compute_attestation_from_group(
 def compute_block_attestations(
     state: BeaconState,
     single_attestations: Sequence[SingleAttestation],
-    attester_slashings: Sequence[AttesterSlashing],
 ) -> Sequence[Attestation]:
     """
     Return the attestations that ``single_attestations`` make up, in order of
-    the first single attestation with each data, within the signatures that
-    ``attester_slashings``, the block's attester slashings, leave.
+    the first single attestation with each data.
     """
-    slashing_signature_count = sum(
-        len(attester_slashing.attestation_1.attesting_indices)
-        + len(attester_slashing.attestation_2.attesting_indices)
-        for attester_slashing in attester_slashings
-    )
-    signature_budget = MAX_ATTESTATION_SIGNATURES_PER_BLOCK - slashing_signature_count
     attestations = []
-    for group in group_single_attestations(state, single_attestations, signature_budget):
+    for group in group_single_attestations(state, single_attestations):
         attestations.append(compute_attestation_from_group(state, group))
     return attestations
 ```
 
 A block holds at most `MAX_ATTESTATIONS_IZAR` attestations, one per data, and
-`MAX_ATTESTATION_SIGNATURES_PER_BLOCK` signatures, counting those of its
-attester slashings, of which at most
-`MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK` are attestation signatures of the
-orbit. After missed slots, the single attestations of several slots wait for one
-block and can exceed these limits, so the proposer orders the single
-attestations by the reward they bring:
-
-1. Only those that would earn their attester a flag it does not yet have for the
-   data's target epoch are included.
-2. Among those, the previous slot's come first, then those still timely for the
-   source flag, then the rest, those with a target in the previous epoch first.
-3. Within a slot, data with more attesters comes first.
+`MAX_ATTESTATION_SIGNATURES_PER_BLOCK` signatures, of which at most
+`MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK` are of the orbit.
 
 ##### Voluntary exits
 
@@ -580,8 +537,173 @@ zero bytes, and the `bid.value` MUST be zero. All other conditions on
 When building on a full parent from before the fork,
 `store.payloads[head.root].execution_requests` has the Heze `ExecutionRequests`
 type. The proposer converts it to the Izar type by copying its request lists,
-both for `parent_execution_requests` and for the call to
-`apply_parent_execution_payload` in `prepare_execution_payload`.
+with `builder_deposits` becoming `legacy_builder_deposits`, both for
+`parent_execution_requests` and for the call to `apply_parent_execution_payload`
+in `prepare_execution_payload`.
+
+##### Execution requests
+
+*[Modified in Izar:EIP8394]*
+
+```python
+def get_execution_requests(execution_requests_list: Sequence[bytes]) -> ExecutionRequests:
+    deposits = DepositRequests()
+    withdrawals = WithdrawalRequests()
+    consolidations = ConsolidationRequests()
+    # [Modified in Izar:EIP8394]
+    legacy_builder_deposits = LegacyBuilderDepositRequests()
+    builder_exits = BuilderExitRequests()
+    validator_pq_registrations = ValidatorPQRegistrationRequests()
+    builder_pq_registrations = BuilderPQRegistrationRequests()
+    # [New in Izar:EIP8394]
+    validator_deposits = ValidatorDepositRequests()
+    # [New in Izar:EIP8394]
+    builder_deposits = BuilderDepositRequests()
+
+    request_types = [
+        DEPOSIT_REQUEST_TYPE,
+        WITHDRAWAL_REQUEST_TYPE,
+        CONSOLIDATION_REQUEST_TYPE,
+        # [Modified in Izar:EIP8394]
+        LEGACY_BUILDER_DEPOSIT_REQUEST_TYPE,
+        BUILDER_EXIT_REQUEST_TYPE,
+        VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
+        BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
+        # [New in Izar:EIP8394]
+        VALIDATOR_DEPOSIT_REQUEST_TYPE,
+        # [New in Izar:EIP8394]
+        BUILDER_DEPOSIT_REQUEST_TYPE,
+    ]
+
+    prev_request_type = None
+    for request in execution_requests_list:
+        request_type, request_data = request[0:1], request[1:]
+
+        # Check that the request type is valid
+        assert request_type in request_types
+        # Check that the request data is not empty
+        assert len(request_data) != 0
+        # Check that requests are in strictly ascending order
+        # Each successive type must be greater than the last with no duplicates
+        assert prev_request_type is None or prev_request_type < request_type
+        prev_request_type = request_type
+
+        if request_type == DEPOSIT_REQUEST_TYPE:
+            deposits = ssz_deserialize(DepositRequests, request_data)
+        elif request_type == WITHDRAWAL_REQUEST_TYPE:
+            withdrawals = ssz_deserialize(WithdrawalRequests, request_data)
+        elif request_type == CONSOLIDATION_REQUEST_TYPE:
+            consolidations = ssz_deserialize(ConsolidationRequests, request_data)
+        # [Modified in Izar:EIP8394]
+        elif request_type == LEGACY_BUILDER_DEPOSIT_REQUEST_TYPE:
+            legacy_builder_deposits = ssz_deserialize(LegacyBuilderDepositRequests, request_data)
+        elif request_type == BUILDER_EXIT_REQUEST_TYPE:
+            builder_exits = ssz_deserialize(BuilderExitRequests, request_data)
+        elif request_type == VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE:
+            validator_pq_registrations = ssz_deserialize(
+                ValidatorPQRegistrationRequests, request_data
+            )
+        elif request_type == BUILDER_PQ_REGISTRATION_REQUEST_TYPE:
+            builder_pq_registrations = ssz_deserialize(BuilderPQRegistrationRequests, request_data)
+        # [New in Izar:EIP8394]
+        elif request_type == VALIDATOR_DEPOSIT_REQUEST_TYPE:
+            validator_deposits = ssz_deserialize(ValidatorDepositRequests, request_data)
+        # [New in Izar:EIP8394]
+        elif request_type == BUILDER_DEPOSIT_REQUEST_TYPE:
+            builder_deposits = ssz_deserialize(BuilderDepositRequests, request_data)
+
+    return ExecutionRequests(
+        deposits=deposits,
+        withdrawals=withdrawals,
+        consolidations=consolidations,
+        # [Modified in Izar:EIP8394]
+        legacy_builder_deposits=legacy_builder_deposits,
+        builder_exits=builder_exits,
+        validator_pq_registrations=validator_pq_registrations,
+        builder_pq_registrations=builder_pq_registrations,
+        # [New in Izar:EIP8394]
+        validator_deposits=validator_deposits,
+        # [New in Izar:EIP8394]
+        builder_deposits=builder_deposits,
+    )
+```
+
+<details>
+<summary>Diff from Heze</summary>
+
+```diff
+ def get_execution_requests(execution_requests_list: Sequence[bytes]) -> ExecutionRequests:
+     deposits = DepositRequests()
+     withdrawals = WithdrawalRequests()
+     consolidations = ConsolidationRequests()
+-    builder_deposits = BuilderDepositRequests()
++    legacy_builder_deposits = LegacyBuilderDepositRequests()
+     builder_exits = BuilderExitRequests()
+     validator_pq_registrations = ValidatorPQRegistrationRequests()
+     builder_pq_registrations = BuilderPQRegistrationRequests()
++    validator_deposits = ValidatorDepositRequests()
++    builder_deposits = BuilderDepositRequests()
+
+     request_types = [
+         DEPOSIT_REQUEST_TYPE,
+         WITHDRAWAL_REQUEST_TYPE,
+         CONSOLIDATION_REQUEST_TYPE,
+-        BUILDER_DEPOSIT_REQUEST_TYPE,
++        LEGACY_BUILDER_DEPOSIT_REQUEST_TYPE,
+         BUILDER_EXIT_REQUEST_TYPE,
+         VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
+         BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
++        VALIDATOR_DEPOSIT_REQUEST_TYPE,
++        BUILDER_DEPOSIT_REQUEST_TYPE,
+     ]
+
+     prev_request_type = None
+     for request in execution_requests_list:
+         request_type, request_data = request[0:1], request[1:]
+
+         assert request_type in request_types
+         assert len(request_data) != 0
+         assert prev_request_type is None or prev_request_type < request_type
+         prev_request_type = request_type
+
+         if request_type == DEPOSIT_REQUEST_TYPE:
+             deposits = ssz_deserialize(DepositRequests, request_data)
+         elif request_type == WITHDRAWAL_REQUEST_TYPE:
+             withdrawals = ssz_deserialize(WithdrawalRequests, request_data)
+         elif request_type == CONSOLIDATION_REQUEST_TYPE:
+             consolidations = ssz_deserialize(ConsolidationRequests, request_data)
+-        elif request_type == BUILDER_DEPOSIT_REQUEST_TYPE:
+-            builder_deposits = ssz_deserialize(BuilderDepositRequests, request_data)
++        elif request_type == LEGACY_BUILDER_DEPOSIT_REQUEST_TYPE:
++            legacy_builder_deposits = ssz_deserialize(LegacyBuilderDepositRequests, request_data)
+         elif request_type == BUILDER_EXIT_REQUEST_TYPE:
+             builder_exits = ssz_deserialize(BuilderExitRequests, request_data)
+         elif request_type == VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE:
+             validator_pq_registrations = ssz_deserialize(
+                 ValidatorPQRegistrationRequests, request_data
+             )
+         elif request_type == BUILDER_PQ_REGISTRATION_REQUEST_TYPE:
+             builder_pq_registrations = ssz_deserialize(BuilderPQRegistrationRequests, request_data)
++        elif request_type == VALIDATOR_DEPOSIT_REQUEST_TYPE:
++            validator_deposits = ssz_deserialize(ValidatorDepositRequests, request_data)
++        elif request_type == BUILDER_DEPOSIT_REQUEST_TYPE:
++            builder_deposits = ssz_deserialize(BuilderDepositRequests, request_data)
+
+     return ExecutionRequests(
+         deposits=deposits,
+         withdrawals=withdrawals,
+         consolidations=consolidations,
+-        builder_deposits=builder_deposits,
++        legacy_builder_deposits=legacy_builder_deposits,
+         builder_exits=builder_exits,
+         validator_pq_registrations=validator_pq_registrations,
+         builder_pq_registrations=builder_pq_registrations,
++        validator_deposits=validator_deposits,
++        builder_deposits=builder_deposits,
+     )
+```
+
+</details>
 
 #### Packaging into a `SignedBeaconBlock`
 
@@ -813,4 +935,6 @@ exposes the leaf and lets others forge signatures at it. A validator client
 SHOULD therefore sign each message at a new leaf, for example one from
 `get_next_xmss_leaf_index`, and record that the leaf is used before releasing
 the signature. Like the slashing protection database, this record must survive
-restarts and move with the key. It covers every message the key signs.
+restarts and move with the key. It covers every message the key signs. Notably,
+this includes the proof of possession that was submitted to the PQ registration
+contract.
