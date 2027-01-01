@@ -256,8 +256,8 @@ def compute_subscribed_subnets(node_id: NodeID, epoch: Epoch) -> Sequence[Subnet
 *[New in Izar:EIP8530]*
 
 *Note*: While the head block is from before the upgrade, its state holds BLS
-public keys and the fork version before the upgrade, so gossip is validated
-against that state processed across the upgrade to `IZAR_FORK_EPOCH`.
+public keys and the fork version before the upgrade, so proposer slashings are
+validated against that state processed across the upgrade to `IZAR_FORK_EPOCH`.
 `get_checkpoint_state` computes it once and caches it at
 `(IZAR_FORK_EPOCH, head_root)`, until the first Izar block becomes head.
 

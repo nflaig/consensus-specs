@@ -22,6 +22,7 @@ from eth_consensus_specs.test.helpers.fork_choice import (
 from eth_consensus_specs.test.helpers.fork_transition import (
     _state_transition_and_sign_block_at_slot,
 )
+from eth_consensus_specs.test.helpers.gloas.bid import record_head_payload
 from eth_consensus_specs.test.helpers.gossip import (
     get_seen,
     run_validate_gossip,
@@ -38,6 +39,10 @@ from eth_consensus_specs.test.helpers.izar.registrations import (
 from eth_consensus_specs.test.helpers.keys import privkeys
 from eth_consensus_specs.test.helpers.signatures import sign
 from eth_consensus_specs.test.helpers.state import state_transition_and_sign_block
+from eth_consensus_specs.test.helpers.withdrawals import set_compounding_withdrawal_credential
+from eth_consensus_specs.test.heze.block_processing.test_process_validator_pq_registration_request import (
+    prepare_validator_pq_registration_request,
+)
 
 # Every validator registers, and the cap leaves the rest outside the core. It is at
 # least the slots of an epoch, so that every slot has a committee member to draw
@@ -319,38 +324,40 @@ def test_payload_attestation_message_gossip_with_heze_head(spec, phases, state):
 def test_beacon_block_gossip_with_other_proposer_key_on_head_branch(spec, phases, state):
     """
     ``validate_beacon_block_gossip`` verifies the first Izar block with the key
-    that its proposer has on the branch of the block. On the branch of the head,
-    the proposer registered again after the finalized slot and got another key.
+    that its proposer registered on the branch of the block. On the branch of the
+    head, a later registration that is not finalized replaced it, so the upgrade
+    gives the proposer its legacy key.
     """
+    for index in range(len(state.validators)):
+        set_compounding_withdrawal_credential(spec, state, index)
     post_spec, store, _ = setup_heze_store(spec, phases, state)
     fork_slot = post_spec.compute_start_slot_at_epoch(FORK_EPOCH)
-
-    # Import a Heze block at fork_slot - 1, with core weight keeping it as head
-    heze_state = state.copy()
-    spec.process_slots(heze_state, spec.Slot(fork_slot - 1))
-    heze_signed = _state_transition_and_sign_block_at_slot(spec, heze_state)
-    spec.on_block(store, heze_signed)
-    heze_root = heze_signed.message.hash_tree_root()
-
     chain_state = state.copy()
     spec.process_slots(chain_state, fork_slot)
     chain_state = post_spec.upgrade_to_izar(chain_state)
-    for index in list(post_spec.get_fork_choice_indices(chain_state))[:3]:
-        store.latest_messages[index] = post_spec.LatestMessage(
-            slot=post_spec.Slot(fork_slot - 1), root=heze_root, payload_present=False
-        )
-    assert post_spec.get_head(store).root == heze_root
-
-    # The proposer of the first Izar block registered again in the Heze block
     proposer_index = post_spec.get_beacon_proposer_index(chain_state)
-    for registration in store.block_states[heze_root].validator_pq_registrations:
-        if registration.validator_index == proposer_index:
-            registration.slot = fork_slot - 1
-    head_state = post_spec.get_head_state(store)
     proposer = chain_state.validators[proposer_index]
+
+    # The payload of a Heze block registers this proposer again, which the next
+    # Heze block, the head, processes
+    request = prepare_validator_pq_registration_request(spec, state, proposer_index, b"\x22" * 80)
+    requests = spec.ExecutionRequests(
+        validator_pq_registrations=spec.ValidatorPQRegistrationRequests.of(request)
+    )
+    spec.process_slots(state, fork_slot - 2)
+    signed = _state_transition_and_sign_block_at_slot(spec, state, execution_requests=requests)
+    spec.on_block(store, signed)
+    record_head_payload(spec, state, store, [signed], requests)
+    block = build_empty_block(spec, state, slot=fork_slot - 1)
+    bid = block.body.signed_execution_payload_bid.message
+    bid.parent_block_hash = state.latest_execution_payload_bid.block_hash
+    block.body.parent_execution_requests = requests
+    spec.on_block(store, state_transition_and_sign_block(spec, state, block))
+    assert post_spec.get_head(store).root == block.hash_tree_root()
+    head_state = post_spec.get_head_state(store)
     assert head_state.validators[proposer_index].pubkey != proposer.pubkey
 
-    # Its Izar block at fork_slot builds on the parent of the Heze block
+    # Its Izar block at fork_slot skips the two Heze blocks and builds on genesis
     signed = _state_transition_and_sign_block_at_slot(post_spec, chain_state)
     assert signed.message.proposer_index == proposer_index
     result, reason = run_validate_gossip(

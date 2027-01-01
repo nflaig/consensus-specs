@@ -225,6 +225,38 @@ def get_upgrade_fn(spec, fork):
         raise ValueError(f"Unknown fork: {fork}") from e
 
 
+def enable_upgrade_in_process_slots(pre_spec, post_spec, fork_epoch):
+    """
+    Let ``process_slots`` of a copy of ``post_spec`` upgrade a state from before
+    the fork, matching how clients process slots across it.
+    """
+    fork_slot = post_spec.compute_start_slot_at_epoch(fork_epoch)
+    post_process_slots = post_spec.process_slots
+
+    def process_slots(state, slot):
+        if isinstance(state, pre_spec.BeaconState):
+            if slot < fork_slot:
+                pre_spec.process_slots(state, slot)
+                return
+            if state.slot < fork_slot:
+                pre_spec.process_slots(state, fork_slot)
+            upgraded = get_upgrade_fn(post_spec, post_spec.fork)(state)
+            state.__class__ = type(upgraded)
+            state.__dict__.clear()
+            state.__dict__.update(upgraded.__dict__)
+            object.__setattr__(
+                state, "__pydantic_fields_set__", set(upgraded.__pydantic_fields_set__)
+            )
+            object.__setattr__(state, "_root_memo", None)
+            object.__setattr__(state, "_version", 0)
+            if state.slot < slot:
+                post_process_slots(state, slot)
+            return
+        post_process_slots(state, slot)
+
+    post_spec.process_slots = process_slots
+
+
 def do_fork(
     state,
     spec,
