@@ -13,6 +13,7 @@
   - [Modified `compute_attestation_subnet_prefix_bits`](#modified-compute_attestation_subnet_prefix_bits)
   - [Modified `compute_subscribed_subnet`](#modified-compute_subscribed_subnet)
   - [Modified `compute_subscribed_subnets`](#modified-compute_subscribed_subnets)
+  - [New `get_upgraded_state`](#new-get_upgraded_state)
   - [New `get_head_state`](#new-get_head_state)
 - [MetaData](#metadata)
 - [The gossip domain: gossipsub](#the-gossip-domain-gossipsub)
@@ -251,15 +252,32 @@ def compute_subscribed_subnets(node_id: NodeID, epoch: Epoch) -> Sequence[Subnet
 
 </details>
 
-### New `get_head_state`
+### New `get_upgraded_state`
 
 *[New in Izar:EIP8530]*
 
-*Note*: While the head block is from before the upgrade, its state holds BLS
-public keys and the fork version before the upgrade, so gossip is validated
-against that state processed across the upgrade to `IZAR_FORK_EPOCH`.
-`get_checkpoint_state` computes it once and caches it at
-`(IZAR_FORK_EPOCH, head_root)`, until the first Izar block becomes head.
+*Note*: The state of a block from before the upgrade holds BLS public keys and
+the fork version before the upgrade, so gossip is validated against that state
+processed across the upgrade to `IZAR_FORK_EPOCH`. `get_checkpoint_state`
+computes it once and caches it at `(IZAR_FORK_EPOCH, block_root)`.
+
+```python
+def get_upgraded_state(store: Store, block_root: Root) -> BeaconState:
+    """
+    Return the state of the block at ``block_root``, processed to
+    ``IZAR_FORK_EPOCH`` if the block is from before the upgrade.
+    """
+    state = store.block_states[block_root]
+    if get_current_epoch(state) < IZAR_FORK_EPOCH:
+        return get_checkpoint_state(
+            store, Checkpoint(epoch=get_current_epoch(state), root=block_root)
+        )
+    return state
+```
+
+### New `get_head_state`
+
+*[New in Izar:EIP8530]*
 
 ```python
 def get_head_state(store: Store) -> BeaconState:
@@ -267,13 +285,7 @@ def get_head_state(store: Store) -> BeaconState:
     Return the state of the head, processed to ``IZAR_FORK_EPOCH`` if the head
     is from before the upgrade.
     """
-    head_root = get_head(store).root
-    state = store.block_states[head_root]
-    if get_current_epoch(state) < IZAR_FORK_EPOCH:
-        return get_checkpoint_state(
-            store, Checkpoint(epoch=get_current_epoch(state), root=head_root)
-        )
-    return state
+    return get_upgraded_state(store, get_head(store).root)
 ```
 
 ## MetaData
@@ -375,7 +387,7 @@ def validate_beacon_block_gossip(
         raise GossipReject("block's parent is invalid")
 
     # [Modified in Izar:EIP8530]
-    state = get_head_state(store)
+    state = get_upgraded_state(store, block.parent_root)
 
     # [REJECT] The proposer index is a valid validator index
     if block.proposer_index >= len(state.validators):
@@ -384,7 +396,8 @@ def validate_beacon_block_gossip(
     # [Modified in Izar:EIP8530]
     # [REJECT] The proposer signature is valid
     proposer = state.validators[block.proposer_index]
-    domain = get_domain(state, DOMAIN_BEACON_PROPOSER, compute_epoch_at_slot(block.slot))
+    fork_version = compute_fork_version(compute_epoch_at_slot(block.slot))
+    domain = compute_domain(DOMAIN_BEACON_PROPOSER, fork_version, state.genesis_validators_root)
     signing_root = compute_signing_root(block, domain)
     if not xmss_verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
         raise GossipReject("invalid proposer signature")
@@ -475,14 +488,15 @@ def validate_beacon_block_gossip(
      if block.parent_root not in store.block_states:
          raise GossipReject("block's parent is invalid")
 
--    state = store.block_states[get_head(store).root]
-+    state = get_head_state(store)
+-    state = store.block_states[block.parent_root]
++    state = get_upgraded_state(store, block.parent_root)
 
      if block.proposer_index >= len(state.validators):
          raise GossipReject("proposer index out of range")
 
      proposer = state.validators[block.proposer_index]
-     domain = get_domain(state, DOMAIN_BEACON_PROPOSER, compute_epoch_at_slot(block.slot))
+     fork_version = compute_fork_version(compute_epoch_at_slot(block.slot))
+     domain = compute_domain(DOMAIN_BEACON_PROPOSER, fork_version, state.genesis_validators_root)
      signing_root = compute_signing_root(block, domain)
 -    if not bls.Verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
 +    if not xmss_verify(proposer.pubkey, signing_root, signed_beacon_block.signature):

@@ -178,7 +178,7 @@ def validate_beacon_block_gossip(
     if parent_payload_status == PAYLOAD_STATUS_INVALIDATED:
         raise GossipIgnore("block's parent is valid and its payload is invalid")
 
-    state = store.block_states[get_head(store).root]
+    state = store.block_states[block.parent_root]
 
     # [REJECT] The proposer index is a valid validator index
     if block.proposer_index >= len(state.validators):
@@ -186,7 +186,8 @@ def validate_beacon_block_gossip(
 
     # [REJECT] The proposer signature is valid
     proposer = state.validators[block.proposer_index]
-    domain = get_domain(state, DOMAIN_BEACON_PROPOSER, compute_epoch_at_slot(block.slot))
+    fork_version = compute_fork_version(compute_epoch_at_slot(block.slot))
+    domain = compute_domain(DOMAIN_BEACON_PROPOSER, fork_version, state.genesis_validators_root)
     signing_root = compute_signing_root(block, domain)
     if not bls.Verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
         raise GossipReject("invalid proposer signature")

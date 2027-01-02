@@ -170,7 +170,7 @@ def validate_beacon_block_gossip(
         # [REJECT] The block's parent passes validation
         raise GossipReject("block's parent is invalid and execution is not enabled")
 
-    state = store.block_states[get_head(store).root]
+    state = store.block_states[block.parent_root]
 
     # [REJECT] The proposer index is a valid validator index
     if block.proposer_index >= len(state.validators):
@@ -178,13 +178,21 @@ def validate_beacon_block_gossip(
 
     # [REJECT] The proposer signature is valid
     proposer = state.validators[block.proposer_index]
-    domain = get_domain(state, DOMAIN_BEACON_PROPOSER, compute_epoch_at_slot(block.slot))
+    fork_version = compute_fork_version(compute_epoch_at_slot(block.slot))
+    domain = compute_domain(DOMAIN_BEACON_PROPOSER, fork_version, state.genesis_validators_root)
     signing_root = compute_signing_root(block, domain)
     if not bls.Verify(proposer.pubkey, signing_root, signed_beacon_block.signature):
         raise GossipReject("invalid proposer signature")
 
+    # [REJECT] The block is from a higher slot than its parent
+    if block.slot <= store.blocks[block.parent_root].slot:
+        raise GossipReject("block is not from a higher slot than its parent")
+
+    parent_state = store.block_states[block.parent_root].copy()
+    process_slots(parent_state, block.slot)
+
     # [New in Bellatrix]
-    if is_execution_enabled(state, block.body):
+    if is_execution_enabled(parent_state, block.body):
         # [REJECT] The block's execution payload timestamp is correct with respect to the slot
         if execution_payload.timestamp != compute_time_at_slot(state.genesis_time, block.slot):
             raise GossipReject("incorrect execution payload timestamp")
@@ -192,10 +200,6 @@ def validate_beacon_block_gossip(
         # [IGNORE] The block's parent passed validation but its execution payload is invalid
         if parent_payload_status == PAYLOAD_STATUS_INVALIDATED:
             raise GossipIgnore("block's parent is valid and its payload is invalid")
-
-    # [REJECT] The block is from a higher slot than its parent
-    if block.slot <= store.blocks[block.parent_root].slot:
-        raise GossipReject("block is not from a higher slot than its parent")
 
     # [REJECT] The current finalized checkpoint is an ancestor of the block
     finalized_epoch = store.finalized_checkpoint.epoch
@@ -205,8 +209,6 @@ def validate_beacon_block_gossip(
 
     # [REJECT] The block is proposed by the expected proposer for the slot
     # (if shuffling is not available, IGNORE instead and MAY be queued for later)
-    parent_state = store.block_states[block.parent_root].copy()
-    process_slots(parent_state, block.slot)
     expected_proposer = get_beacon_proposer_index(parent_state)
     if block.proposer_index != expected_proposer:
         raise GossipReject("block proposer_index does not match expected proposer")

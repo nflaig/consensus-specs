@@ -1,4 +1,5 @@
 from eth_consensus_specs.test.context import (
+    always_bls,
     expect_assertion_error,
     get_copy_of_spec,
     never_bls,
@@ -21,6 +22,7 @@ from eth_consensus_specs.test.helpers.fork_choice import (
 from eth_consensus_specs.test.helpers.fork_transition import (
     _state_transition_and_sign_block_at_slot,
 )
+from eth_consensus_specs.test.helpers.gloas.bid import record_head_payload
 from eth_consensus_specs.test.helpers.gossip import (
     get_seen,
     run_validate_gossip,
@@ -37,6 +39,10 @@ from eth_consensus_specs.test.helpers.izar.registrations import (
 from eth_consensus_specs.test.helpers.keys import privkeys
 from eth_consensus_specs.test.helpers.signatures import sign
 from eth_consensus_specs.test.helpers.state import state_transition_and_sign_block
+from eth_consensus_specs.test.helpers.withdrawals import set_compounding_withdrawal_credential
+from eth_consensus_specs.test.heze.block_processing.test_process_validator_pq_registration_request import (
+    prepare_validator_pq_registration_request,
+)
 
 # Every validator registers, and the cap leaves the rest outside the core. It is at
 # least the slots of an epoch, so that every slot has a committee member to draw
@@ -297,6 +303,69 @@ def test_payload_attestation_message_gossip_with_heze_head(spec, phases, state):
         store=store,
         payload_attestation_message=izar_msg,
         current_time_ms=fork_time_ms,
+    )
+    assert result == "valid", reason
+
+
+@with_phases(phases=[HEZE], other_phases=[IZAR])
+@with_presets([MINIMAL], reason="too slow")
+@spec_test
+@with_config_overrides(
+    {
+        **NO_ORBIT,
+        "CORE_SIZE": CAP,
+        "GLOAS_FORK_EPOCH": 0,
+        "HEZE_FORK_EPOCH": 0,
+        "IZAR_FORK_EPOCH": FORK_EPOCH,
+    }
+)
+@with_state
+@always_bls
+def test_beacon_block_gossip_with_other_proposer_key_on_head_branch(spec, phases, state):
+    """
+    ``validate_beacon_block_gossip`` verifies the first Izar block with the key
+    that its proposer registered on the branch of the block. On the branch of the
+    head, a later registration that is not finalized replaced it, so the upgrade
+    gives the proposer its legacy key.
+    """
+    for index in range(len(state.validators)):
+        set_compounding_withdrawal_credential(spec, state, index)
+    post_spec, store, _ = setup_heze_store(spec, phases, state)
+    fork_slot = post_spec.compute_start_slot_at_epoch(FORK_EPOCH)
+    chain_state = state.copy()
+    spec.process_slots(chain_state, fork_slot)
+    chain_state = post_spec.upgrade_to_izar(chain_state)
+    proposer_index = post_spec.get_beacon_proposer_index(chain_state)
+    proposer = chain_state.validators[proposer_index]
+
+    # The payload of a Heze block registers this proposer again, which the next
+    # Heze block, the head, processes
+    request = prepare_validator_pq_registration_request(spec, state, proposer_index, b"\x22" * 80)
+    requests = spec.ExecutionRequests(
+        validator_pq_registrations=spec.ValidatorPQRegistrationRequests.of(request)
+    )
+    spec.process_slots(state, fork_slot - 2)
+    signed = _state_transition_and_sign_block_at_slot(spec, state, execution_requests=requests)
+    spec.on_block(store, signed)
+    record_head_payload(spec, state, store, [signed], requests)
+    block = build_empty_block(spec, state, slot=fork_slot - 1)
+    bid = block.body.signed_execution_payload_bid.message
+    bid.parent_block_hash = state.latest_execution_payload_bid.block_hash
+    block.body.parent_execution_requests = requests
+    spec.on_block(store, state_transition_and_sign_block(spec, state, block))
+    assert post_spec.get_head(store).root == block.hash_tree_root()
+    head_state = post_spec.get_head_state(store)
+    assert head_state.validators[proposer_index].pubkey != proposer.pubkey
+
+    # Its Izar block at fork_slot skips the two Heze blocks and builds on genesis
+    signed = _state_transition_and_sign_block_at_slot(post_spec, chain_state)
+    assert signed.message.proposer_index == proposer_index
+    result, reason = run_validate_gossip(
+        post_spec,
+        seen=get_seen(post_spec),
+        store=store,
+        signed_beacon_block=signed,
+        current_time_ms=post_spec.compute_time_at_slot_ms(store.genesis_time_ms, fork_slot),
     )
     assert result == "valid", reason
 
